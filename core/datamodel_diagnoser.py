@@ -27,7 +27,8 @@ from typing import (
     cast,
 )
 
-from core.prompts import render_prompt
+from prompts import diagnosis as diagnosis_prompts
+from prompts import join_prompt_sections
 from core.language import language_instructions, normalize_language
 
 
@@ -1008,7 +1009,7 @@ def _cross_log_summary(reports: list[SeedReport]) -> list[CrossLogSummary]:
     return repeated
 
 
-LLM_SYSTEM_PROMPT = render_prompt("diagnosis/system.txt")
+LLM_SYSTEM_PROMPT = diagnosis_prompts.system()
 
 
 def add_llm_judgment(
@@ -1069,8 +1070,8 @@ def add_llm_judgment(
 
     response = llm.invoke(
         [
-            ("system", f"{LLM_SYSTEM_PROMPT}\n\n{language_instructions(language)}"),
-            ("human", f"{prompt}\n\n{language_instructions(language)}"),
+            ("system", join_prompt_sections(LLM_SYSTEM_PROMPT, language_instructions(language))),
+            ("human", join_prompt_sections(prompt, language_instructions(language))),
         ]
     )
     content = _message_text(response)
@@ -1107,8 +1108,7 @@ def _build_llm_prompt(
     log_budget = max(max_input_chars - len(xml_context) - 3500, 1000)
     log_context = _raw_log_context(report, log_budget)
     requested_language = normalize_language(language)
-    return render_prompt(
-        "diagnosis/task.txt",
+    return diagnosis_prompts.task(
         requested_language=requested_language,
         log_context=log_context or '<no validator logs supplied>',
         xml_context=xml_context or '<datamodel not supplied>',

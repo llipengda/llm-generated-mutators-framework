@@ -3,11 +3,14 @@ from __future__ import annotations
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from threading import Lock
 
-from core.prompts import render_prompt
+from prompts import join_prompt_sections
+from prompts import mutators as mutators_prompts
 from core.agent import build_agent_graph
 from core.agent_types import AgentGraph
 from core.log import run_logged_task
+from core.interaction import get_interaction, report_progress
 from core.mutator_assessment import (
     RANDOM_BASELINE_DOCUMENT,
     PacketAssessment,
@@ -30,6 +33,7 @@ from core.mutator_codegen import (
     set_active_packets,
 )
 from core.mutator_validation import (
+    MAX_MUTATOR_REPAIRS,
     COMMAND_FAILURE_PREFIX,
     MutatorIssue,
     collect_issues,
@@ -40,7 +44,7 @@ from core.mutator_validation import (
 from core.peach_sdk import ensure_mutator_sdk
 from core.tool_result import DotNetBuildData, ToolResult, tool_error, tool_success
 from core.ui import UI, ask_mutator_failure_action, ask_regenerate, ask_select_types, ask_skip_verification
-from pipeline.peach_steps.common import PeachStepMixin
+from pipeline.peach_steps.common import PeachStepMixin, env_int
 
 
 _MUTATOR_TOOLS = (
@@ -105,8 +109,7 @@ def _semantic_tasks(packet: PacketMutatorPlan) -> str:
             continue
         hooks = "\n".join(f"    {hook.signature}" for hook in spec.hooks)
         tasks.append(
-            render_prompt(
-                "mutators/required_methods.txt",
+            mutators_prompts.required_methods(
                 spec_class_name=spec.class_name,
                 spec_namespace=spec.namespace,
                 spec_operation=spec.operation,
@@ -118,7 +121,7 @@ def _semantic_tasks(packet: PacketMutatorPlan) -> str:
                 hooks=hooks,
             )
         )
-    return "\n\n".join(tasks)
+    return join_prompt_sections(*tasks)
 
 
 class MutatorSteps(PeachStepMixin):
@@ -151,8 +154,8 @@ class MutatorSteps(PeachStepMixin):
             tool_names=_ASSESSMENT_TOOLS,
             read_files=(
                 RANDOM_BASELINE_DOCUMENT,
-                _PROJECT_ROOT / "docs" / "llm-peach-sdk.md",
-                _PROJECT_ROOT / "docs" / "peach-dsl.md",
+                _PROJECT_ROOT / "agent-reference" / "llm-peach-sdk.md",
+                _PROJECT_ROOT / "agent-reference" / "peach-dsl.md",
                 *sorted(plan.dsl_dir.glob("*.py")),
                 *sorted((plan.output_dir.parent / "DataElements").glob("*.cs")),
             ),
@@ -175,7 +178,7 @@ class MutatorSteps(PeachStepMixin):
                     raise RuntimeError(
                         f"Semantic value assessment for {packet.packet_type} failed before code generation: {error}"
                     ) from error
-                diagnostics = render_prompt("mutators/assessment_retry.txt", error=error)
+                diagnostics = mutators_prompts.assessment_retry(error=str(error))
                 continue
             save_assessment(plan, packet, assessment)
             filtered = filter_packet(packet, assessment)
@@ -189,8 +192,8 @@ class MutatorSteps(PeachStepMixin):
     def _mutator_agent(self, plan: MutatorPlan, packet: PacketMutatorPlan) -> AgentGraph:
         read_files = [
             packet.generated_file, packet.semantic_file,
-            _PROJECT_ROOT / "docs" / "llm-peach-sdk.md",
-            _PROJECT_ROOT / "docs" / "peach-dsl.md",
+            _PROJECT_ROOT / "agent-reference" / "llm-peach-sdk.md",
+            _PROJECT_ROOT / "agent-reference" / "peach-dsl.md",
             *sorted(plan.dsl_dir.glob("*.py")),
             *sorted((plan.output_dir.parent / "DataElements").glob("*.cs")),
         ]
@@ -204,18 +207,12 @@ class MutatorSteps(PeachStepMixin):
         )
 
     def _mutator_prompt(self, packet: PacketMutatorPlan) -> str:
-        notes = assessment_notes(packet)
-        assessment_guidance = (
-            render_prompt("mutators/accepted_reasons.txt")
-            + notes + "\n"
-        ) if notes else ""
-        return render_prompt(
-            "mutators/implementation.txt",
+        return mutators_prompts.implementation(
             protocol_lower=self.protocol_lower,
             packet_packet_type=packet.packet_type,
             packet_semantic_file=packet.semantic_file,
             packet_generated_file=packet.generated_file,
-            assessment_guidance=assessment_guidance,
+            assessment_guidance=assessment_notes(packet),
             semantic_tasks_packet=_semantic_tasks(packet),
         )
 
@@ -243,8 +240,10 @@ class MutatorSteps(PeachStepMixin):
                     f"three semantic repair attempts.\n{diagnostics}"
                 )
             self.call_agent(
-                self._mutator_prompt(packet)
-                + render_prompt("mutators/compile_repair.txt", diagnostics=diagnostics),
+                join_prompt_sections(
+                    self._mutator_prompt(packet),
+                    mutators_prompts.compile_repair(diagnostics=diagnostics),
+                ),
                 f"{step_title}: Compile repair {packet.packet_type} ({attempt + 1})",
                 agent_graph=self._mutator_agent(plan, packet),
             )
@@ -255,6 +254,7 @@ class MutatorSteps(PeachStepMixin):
             UI.warn("packet_types is empty. Step 4 will not generate mutators.")
             return
         ensure_mutator_sdk()
+        report_progress(3, '正在准备协议字段与变异器生成任务…')
         plan = self._mutator_plan()
         selected: list[str] = []
         existing_packets: set[str] = set()
@@ -282,9 +282,26 @@ class MutatorSteps(PeachStepMixin):
         # Dispatch packet-local workers before assessment. Each worker first
         # reviews its candidate fields, then creates only the accepted contracts.
         packets = [packet for packet in plan.packets if packet.packet_type in selected]
+        report_progress(3, '正在评估协议字段，选择有效的变异方式…', 0)
+        progress_lock = Lock()
+        assessed = 0
+        generated = 0
+
+        def advance(*, assessment: bool) -> None:
+            nonlocal assessed, generated
+            with progress_lock:
+                if assessment:
+                    assessed += 1
+                else:
+                    generated += 1
+                if assessed < len(packets):
+                    report_progress(3, '正在评估协议字段，选择有效的变异方式…', 100 * assessed // len(packets))
+                else:
+                    report_progress(3, '正在生成并检查变异器…', 100 * generated // len(packets))
 
         def run_one(packet: PacketMutatorPlan, index: int) -> None:
             filtered = self._assess_mutator_packet(plan, packet, index)
+            advance(assessment=True)
             scoped_plan = plan if filtered is packet else MutatorPlan(
                 plan.protocol, plan.dsl_dir, plan.output_dir,
                 tuple(filtered if item.packet_type == packet.packet_type else item for item in plan.packets),
@@ -298,19 +315,24 @@ class MutatorSteps(PeachStepMixin):
                     agent_graph=self._mutator_agent(scoped_plan, packet),
                 )
             self._compile_mutator_with_repairs(scoped_plan, packet)
+            advance(assessment=False)
 
-        with ThreadPoolExecutor(max_workers=4) as executor:
+        with ThreadPoolExecutor(
+            max_workers=min(max(1, env_int("LLM_PEACH_MUTATOR_WORKERS", 12)), len(packets))
+        ) as executor:
             futures = [
                 executor.submit(run_logged_task, f"Mutator {packet.packet_type}", run_one, packet, index)
                 for index, packet in enumerate(packets)
             ]
             for future in as_completed(futures):
                 future.result()
+        report_progress(3, '变异器已生成，正在准备校验…')
 
     def _run_mutator_validation(
         self, plan: MutatorPlan, packets: tuple[PacketMutatorPlan, ...],
         *, reuse: bool = False, filtered: bool = False,
     ) -> tuple[MutatorIssue, ...]:
+        report_progress(4, '正在重新校验修复后的变异器…' if filtered else '正在使用数据包检查变异效果与报文合法性…')
         directory = plan.output_dir.parent / "mutator_test_logs"
         saved = directory / "results.txt"
         if reuse:
@@ -345,30 +367,48 @@ class MutatorSteps(PeachStepMixin):
         self, plan: MutatorPlan, packets: tuple[PacketMutatorPlan, ...], issues: tuple[MutatorIssue, ...],
     ) -> None:
         by_name = {issue.result.name: issue for issue in issues}
-        # Check every issue before starting agents; generated contracts and SDK
-        # failures cannot be repaired by editing a semantic partial class.
+        # A host-owned failure must not prevent independent semantic repairs.
+        repairable: set[str] = set()
+        blocked: list[str] = []
         for packet in packets:
             for spec in packet.mutators:
                 if spec.class_name in by_name:
-                    require_semantic_repair(spec, by_name[spec.class_name])
+                    try:
+                        require_semantic_repair(spec, by_name[spec.class_name])
+                    except RuntimeError as error:
+                        blocked.append(str(error))
+                    else:
+                        repairable.add(spec.class_name)
+        if not repairable:
+            raise RuntimeError('No editable semantic repair targets remain.\n' + '\n\n'.join(blocked))
+        if blocked:
+            UI.warn('Some failed mutators have no editable semantic repair target. '
+                    'Repairing the other failed implementations first; blocked mutators remain active '
+                    'and will be retested, not disabled.\n' + '\n\n'.join(blocked))
+        repair_packets = tuple(packet for packet in packets
+                               if any(spec.class_name in repairable for spec in packet.mutators))
 
         def repair(packet: PacketMutatorPlan) -> None:
             evidence = "\n\n".join(
                 f"Mutator {spec.class_name}:\n{by_name[spec.class_name].evidence}"
-                for spec in packet.mutators if spec.class_name in by_name
+                for spec in packet.mutators if spec.class_name in repairable
             )
-            prompt = self._mutator_prompt(packet) + render_prompt(
-                "mutators/validation_repair.txt",
-                packet_semantic_file=packet.semantic_file,
-                evidence=evidence,
+            prompt = join_prompt_sections(
+                self._mutator_prompt(packet),
+                mutators_prompts.validation_repair(
+                    packet_semantic_file=packet.semantic_file,
+                    evidence=evidence,
+                ),
             )
             self.call_agent(prompt, f"Step 5: Fix Mutators for {packet.packet_type}",
                             agent_graph=self._mutator_agent(plan, packet))
             self._compile_mutator_with_repairs(plan, packet, step_title="Step 5")
 
-        with ThreadPoolExecutor(max_workers=4) as executor:
+        with ThreadPoolExecutor(
+            max_workers=min(max(1, env_int("LLM_PEACH_MUTATOR_WORKERS", 12)), len(repair_packets))
+        ) as executor:
             futures = [executor.submit(run_logged_task, f"Mutator fix {packet.packet_type}", repair, packet)
-                       for packet in packets]
+                       for packet in repair_packets]
             for future in as_completed(futures):
                 future.result()
 
@@ -385,6 +425,7 @@ class MutatorSteps(PeachStepMixin):
         packets = plan.packets
         reuse = ask_skip_verification("Mutator Validation")
         filtered = False
+        repair_attempts: dict[str, int] = {}
         while True:
             issues = self._run_mutator_validation(plan, packets, reuse=reuse, filtered=filtered)
             reuse = False
@@ -392,6 +433,40 @@ class MutatorSteps(PeachStepMixin):
                 UI.success("Mutator validation complete: no [N] results.")
                 return
             UI.warn("Unacceptable mutator results:\n" + "\n".join(issue.result.summary() for issue in issues))
+            if get_interaction() is not None:
+                names = [issue.result.name for issue in issues]
+                affected = {packet_for_class(plan, name).packet_type for name in names}
+                disable_names: list[str] = []
+                repair_issues: list[MutatorIssue] = []
+                for issue in issues:
+                    name = issue.result.name
+                    packet = packet_for_class(plan, name)
+                    spec = next(spec for spec in packet.mutators if spec.class_name == name)
+                    if repair_attempts.get(name, 0) >= MAX_MUTATOR_REPAIRS:
+                        disable_names.append(name)
+                        UI.warn(f'{name}: disabled after {MAX_MUTATOR_REPAIRS} unsuccessful repair rounds.')
+                        continue
+                    try:
+                        require_semantic_repair(spec, issue)
+                    except RuntimeError as error:
+                        disable_names.append(name)
+                        UI.warn(f'{name}: automatic repair is unavailable; disabling.\n{error}')
+                    else:
+                        repair_issues.append(issue)
+                if disable_names:
+                    if ask_mutator_failure_action(repair_available=False) != 'disable':
+                        raise RuntimeError('Expected automatic disabling for unrepairable mutators.')
+                    plan = self._disable_failed_mutators(plan, disable_names)
+                packets = tuple(packet for packet in plan.packets if packet.packet_type in affected)
+                if repair_issues:
+                    if ask_mutator_failure_action(repair_available=True) != 'repair':
+                        raise RuntimeError('Expected automatic repair for repairable mutators.')
+                    for issue in repair_issues:
+                        name = issue.result.name
+                        repair_attempts[name] = repair_attempts.get(name, 0) + 1
+                    self._repair_mutator_packets(plan, packets, tuple(repair_issues))
+                filtered = True
+                continue
             action = ask_mutator_failure_action()
             if action == "exit":
                 raise RuntimeError("Mutator validation was stopped before [N] mutators were repaired or disabled.")
@@ -401,13 +476,19 @@ class MutatorSteps(PeachStepMixin):
             if action == "repair":
                 self._repair_mutator_packets(plan, packets, issues)
             elif action == "disable":
-                plan = disable_mutators(plan, names)
+                plan = self._disable_failed_mutators(plan, names)
                 packets = tuple(packet for packet in plan.packets if packet.packet_type in affected)
-                for packet in packets:
-                    result = _build_packet(plan, packet)
-                    if not result["ok"]:
-                        raise RuntimeError(result["message"])
-                UI.success("Disabled mutators: " + ", ".join(names))
             else:
                 raise RuntimeError(f"Unknown mutator failure action: {action}")
             filtered = True
+
+    def _disable_failed_mutators(self, plan: MutatorPlan, names: list[str]) -> MutatorPlan:
+        affected = {packet_for_class(plan, name).packet_type for name in names}
+        plan = disable_mutators(plan, names)
+        for packet in plan.packets:
+            if packet.packet_type in affected:
+                result = _build_packet(plan, packet)
+                if not result['ok']:
+                    raise RuntimeError(result['message'])
+        UI.success('Disabled mutators: ' + ', '.join(names))
+        return plan

@@ -5769,12 +5769,17 @@ def _append_peach_flags(
             raise TypeError(f"Flags member {flag_name} is not a field")
         _record_fixed_node(flag_name, member, path + (name,))
         assert isinstance(member.length, int)
+        assert member.position is not None
         _validate_integer_default(member, member.length, False)
+        position = member.position
+        if layout.endian == "little":
+            # Peach XML counts little-endian positions from the low end.
+            position = layout.storage.width - position - member.length
         attributes = {
             "name": flag_name,
             **member.peach_attributes,
             "size": str(member.length),
-            "position": str(member.position),
+            "position": str(position),
         }
         if member.fixed is not None:
             attributes["value"] = _peach_scalar(member.fixed.value)

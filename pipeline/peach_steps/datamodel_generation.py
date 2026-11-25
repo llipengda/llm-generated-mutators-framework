@@ -1,5 +1,8 @@
-from core.prompts import render_prompt
+from prompts import join_prompt_sections
+from prompts import common as common_prompts
+from prompts import datamodel as datamodel_prompts
 from core.log import run_logged_task
+from core.interaction import report_progress
 import json
 from pathlib import Path
 import subprocess
@@ -108,8 +111,7 @@ class DatamodelGenerationSteps(PeachStepMixin):
                     "DSL planning was skipped without an existing manifest and type analysis"
                 )
 
-        planner_prompt = render_prompt(
-            "datamodel/planning.txt",
+        planner_prompt = datamodel_prompts.planning(
             protocol_name=self.protocol_name,
             packet_types=packet_types,
             custom_prefix=custom_prefix,
@@ -126,12 +128,14 @@ class DatamodelGenerationSteps(PeachStepMixin):
                 retriever=self.retriever,
                 config=self.agent_config,
                 tool_names={"Read_File", "Search_Files", "RFC_Search", "Write_File"},
-                read_files=(Path("docs/peach-dsl.md"),),
+                read_files=(Path("agent-reference/peach-dsl.md"),),
                 write_files=(manifest_path, report_path),
             )
             self.call_agent(
-                planner_prompt
-                + (render_prompt("shared/planner_user_instruction.txt", planner_extra=planner_extra) if planner_extra else ""),
+                join_prompt_sections(
+                    planner_prompt,
+                    common_prompts.user_guidance(hint=planner_extra) if planner_extra else "",
+                ),
                 "Step 2.1: DSL Type Analysis & Schema Planning",
                 agent_graph=agent,
             )
@@ -172,8 +176,7 @@ class DatamodelGenerationSteps(PeachStepMixin):
 
         def generate_shared() -> Path:
             shared_path.write_text("from peach_dsl import *\n", encoding="utf-8")
-            prompt = render_prompt(
-                "datamodel/shared_generation.txt",
+            prompt = datamodel_prompts.shared_generation(
                 protocol_name=self.protocol_name,
                 manifest_json=manifest_json,
                 custom_element_context=custom_element_context,
@@ -187,7 +190,7 @@ class DatamodelGenerationSteps(PeachStepMixin):
                     "Validate_Peach_DSL_Module",
                 },
                 read_files=(
-                    Path("docs/peach-dsl.md"),
+                    Path("agent-reference/peach-dsl.md"),
                     report_path,
                     manifest_path,
                     shared_path,
@@ -209,8 +212,7 @@ class DatamodelGenerationSteps(PeachStepMixin):
         def generate_family(group: dict[str, Any], index: int) -> Path:
             family_path = dsl_dir / f"family_{group['id']}.py"
             family_path.unlink(missing_ok=True)
-            prompt = render_prompt(
-                "datamodel/family_generation.txt",
+            prompt = datamodel_prompts.family_generation(
                 protocol_name=self.protocol_name,
                 manifest_json=manifest_json,
                 group_json=json.dumps(group, ensure_ascii=False, indent=2),
@@ -225,7 +227,7 @@ class DatamodelGenerationSteps(PeachStepMixin):
                     "Validate_Peach_DSL_Module",
                 },
                 read_files=(
-                    Path("docs/peach-dsl.md"),
+                    Path("agent-reference/peach-dsl.md"),
                     shared_path,
                     family_path,
                 ),
@@ -241,11 +243,12 @@ class DatamodelGenerationSteps(PeachStepMixin):
             validate_dsl_dependencies(family_path)
             return family_path
 
-        workers = max(1, env_int("LLM_PEACH_DATAMODEL_WORKERS", 6))
+        workers = max(1, env_int("LLM_PEACH_DATAMODEL_WORKERS", 12))
         if not self._reuse_existing_dsl_component(
             shared_path, "shared DSL model"
         ):
             generate_shared()
+        report_progress(1, '公共数据结构已准备好，正在准备报文模型…')
 
         pending_families: list[tuple[dict[str, Any], int]] = []
         for index, group in enumerate(manifest["packet_groups"]):
@@ -254,6 +257,9 @@ class DatamodelGenerationSteps(PeachStepMixin):
             if not self._reuse_existing_dsl_component(family_path, component_name):
                 pending_families.append((group, index))
 
+        total = len(manifest['packet_groups'])
+        completed = total - len(pending_families)
+        report_progress(1, '正在生成报文模型…', 100 * completed // max(1, total))
         if not pending_families:
             return
 
@@ -266,6 +272,8 @@ class DatamodelGenerationSteps(PeachStepMixin):
             ]
             for future in as_completed(futures):
                 future.result()
+                completed += 1
+                report_progress(1, '正在生成报文模型…', 100 * completed // max(1, total))
 
     def _compile_with_repair(
         self,
@@ -321,8 +329,7 @@ class DatamodelGenerationSteps(PeachStepMixin):
             modules = [dsl_dir / "shared_model.py"] + [
                 dsl_dir / f"family_{group['id']}.py" for group in manifest["packet_groups"]
             ]
-            prompt = render_prompt(
-                "datamodel/assembly_repair.txt",
+            prompt = datamodel_prompts.assembly_repair(
                 protocol_name=self.protocol_name,
                 error=error,
                 manifest_path=manifest_path,
@@ -336,7 +343,7 @@ class DatamodelGenerationSteps(PeachStepMixin):
                     "Read_File", "Search_Files", "RFC_Search", "Write_File", "Apply_Patch",
                     "Validate_Peach_DSL_Module"
                 },
-                read_files=(Path("docs/peach-dsl.md"), manifest_path, root_path, *modules),
+                read_files=(Path("agent-reference/peach-dsl.md"), manifest_path, root_path, *modules),
                 write_files=(manifest_path, *modules),
             )
             self.call_agent(
@@ -399,10 +406,14 @@ class DatamodelGenerationSteps(PeachStepMixin):
         dsl_dir = output_dir / "datamodel_dsl"
         dsl_dir.mkdir(parents=True, exist_ok=True)
         group_size = max(1, env_int("LLM_PEACH_DATAMODEL_GROUP_SIZE", 4))
+        report_progress(1, '正在分析协议字段并规划 DataModel…')
         manifest = self._prepare_dsl_contract(packet_types, dsl_dir, group_size)
+        report_progress(1, '模型规划已完成，正在生成公共数据结构…')
         self._generate_dsl_modules(manifest, dsl_dir)
+        report_progress(1, '报文模型已生成，正在整合并检查 DataModel…')
         self._compile_with_repair(
             packet_types, manifest, dsl_dir, output_dir, group_size
         )
         self.state["datamodel_format"] = "peach-dsl-v1"
         self.save_state()
+        report_progress(1, 'DataModel 已生成，正在准备校验…')

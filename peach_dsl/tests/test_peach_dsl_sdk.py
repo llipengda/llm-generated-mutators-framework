@@ -802,20 +802,20 @@ class SDKTests(unittest.TestCase):
         self.assertEqual(kind.endian, "big")
         self.assertFalse(kind.signed)
 
-    def test_flags_positions_follow_declaration_order_independent_of_endian(self) -> None:
+    def test_little_endian_flags_convert_msb_offsets_for_peach(self) -> None:
         @Flags(Int8, endian="little")
         class LittleEndianFlags(Schema):
-            first = Bit[3]()
-            second = Bit[5]()
+            high = Bit[5]()
+            low = Bit[3]()
 
         result = evaluate_schema(LittleEndianFlags)
         self.assertIsInstance(result, SchemaResult)
-        first = result.fields["first"]
-        second = result.fields["second"]
-        self.assertIsInstance(first, FieldResult)
-        self.assertIsInstance(second, FieldResult)
-        self.assertEqual(first.position, 0)
-        self.assertEqual(second.position, 3)
+        high = result.fields["high"]
+        low = result.fields["low"]
+        self.assertIsInstance(high, FieldResult)
+        self.assertIsInstance(low, FieldResult)
+        self.assertEqual(high.position, 0)
+        self.assertEqual(low.position, 5)
 
         class Envelope(Schema):
             flags = LittleEndianFlags()
@@ -825,8 +825,8 @@ class SDKTests(unittest.TestCase):
         self.assertIsNotNone(flags)
         assert flags is not None
         self.assertEqual(flags.attrib["endian"], "little")
-        self.assertEqual(flags.find("Flag[@name='first']").attrib["position"], "0")
-        self.assertEqual(flags.find("Flag[@name='second']").attrib["position"], "3")
+        self.assertEqual(flags.find("Flag[@name='high']").attrib["position"], "3")
+        self.assertEqual(flags.find("Flag[@name='low']").attrib["position"], "0")
 
     def test_flags_decorator_registers_an_inline_schema_as_a_field(self) -> None:
         CustomVarInt = ExtendedType[int]("CustomVarInt")

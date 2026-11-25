@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 from typing import Any, TypeGuard, cast
 
-from core.prompts import render_prompt
+from prompts import discovery as discovery_prompts
 from core.agent import build_agent_graph
 from core.datamodel_dsl import normalize_symbol
 from core.peach_sdk import (
@@ -41,9 +41,15 @@ class ProtocolDiscoverySteps(PeachStepMixin):
     def step_1_packet_types_extraction(self) -> None:
         UI.title("Step 1: Packet Types Extraction")
 
-        step1_prompt = render_prompt("discovery/packet_types.txt", protocol_name=self.protocol_name)
+        step1_prompt = discovery_prompts.packet_types(protocol_name=self.protocol_name)
 
-        response = self.call_agent(step1_prompt, "Step 1: Packet Types Extraction")
+        discovery_agent = build_agent_graph(
+            retriever=self.retriever,
+            config=self.agent_config,
+            tool_names={'RFC_Search'},
+            read_files=(), write_files=(), write_roots=(),
+        )
+        response = self.call_agent(step1_prompt, "Step 1: Packet Types Extraction", agent_graph=discovery_agent)
 
         packet_types_raw = str(getattr(response["messages"][-1], "content"))
         packet_types = [t.strip() for t in packet_types_raw.split(",") if t.strip()]
@@ -305,8 +311,7 @@ class ProtocolDiscoverySteps(PeachStepMixin):
             if element_manifest_path.is_file()
             else None
         )
-        generation_prompt = render_prompt(
-            "discovery/custom_scalar_generation.txt",
+        generation_prompt = discovery_prompts.custom_scalar_generation(
             report_path=report_path,
             names=names,
             custom_contracts_json=json.dumps(custom_contracts, ensure_ascii=False, indent=2),
@@ -415,8 +420,7 @@ class ProtocolDiscoverySteps(PeachStepMixin):
         unsupported = report.get("unsupported_types", [])
         if unsupported and report.get("generation_status") == "declined":
             contracts = [item["custom_type"] for item in unsupported]
-            return render_prompt(
-                "shared/custom_scalar_skipped.txt",
+            return discovery_prompts.custom_scalar_skipped(
                 report_path=report_path,
                 contracts_json=json.dumps(contracts, ensure_ascii=False),
             )
@@ -431,4 +435,4 @@ class ProtocolDiscoverySteps(PeachStepMixin):
             )
         if not unsupported:
             return ""
-        return render_prompt("shared/custom_scalar_contract.txt", report_path=report_path, dll_path=dll_path)
+        return discovery_prompts.custom_scalar_contract(report_path=report_path, dll_path=dll_path)

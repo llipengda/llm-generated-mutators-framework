@@ -1,7 +1,12 @@
 import logging
+from contextlib import nullcontext
+from functools import wraps
+import inspect
+
+from core.interaction import JSON, get_interaction
 import subprocess
 import threading
-from typing import Any, Literal, cast
+from typing import Any, Callable, Literal, ParamSpec, TypeVar, cast
 
 import questionary
 from prompt_toolkit.application import Application
@@ -42,19 +47,30 @@ QUESTIONARY_BASE_STYLE = questionary.Style(
 class UI:
     @staticmethod
     def title(text: str):
+        if (port := get_interaction()) is not None:
+            port.emit("title", {"text": str(text)})
+            return
         console.rule(f"[bold blue]{text}[/bold blue]")
 
     @staticmethod
     def warning_rule(text: str):
+        if (port := get_interaction()) is not None:
+            port.emit("warning", {"text": str(text)})
+            return
         logger.warning("%s", text)
         console.rule(f"[yellow]{text}[/yellow]", style="yellow")
 
     @staticmethod
     def status(text: str, *, spinner: str = "dots"):
+        if get_interaction() is not None:
+            return nullcontext()
         return console.status(f"[bold cyan]{text}[/bold cyan]", spinner=spinner)
 
     @staticmethod
     def panel(content: str | Markdown, *, title: str | None = None, border_style: str = "blue", expand: bool = False, style: str | None = None):
+        if (port := get_interaction()) is not None:
+            port.emit("output", {"text": str(content)})
+            return
         panel_kwargs: dict[str, Any] = {
             "title": title,
             "border_style": border_style,
@@ -72,6 +88,9 @@ class UI:
 
     @staticmethod
     def result_markdown(step_title: str, content: str):
+        if (port := get_interaction()) is not None:
+            port.emit("result", {"text": str(content), "title": step_title})
+            return
         UI.panel(
             Markdown(content),
             title=f"Result: {step_title}",
@@ -81,25 +100,43 @@ class UI:
 
     @staticmethod
     def warn(message: str):
+        if (port := get_interaction()) is not None:
+            port.emit("warning", {"text": str(message)})
+            return
         logger.warning("%s", message)
         console.print(f"[bold yellow]{message}[/bold yellow]")
 
     @staticmethod
     def error(message: str):
+        if (port := get_interaction()) is not None:
+            port.emit("error", {"text": str(message)})
+            return
         logger.error("%s", message)
         console.print(f"[bold red]{message}[/bold red]")
 
     @staticmethod
     def success(message: str):
+        if (port := get_interaction()) is not None:
+            port.emit("success", {"text": str(message)})
+            return
         logger.info("%s", message)
         console.print(f"[bold green]{message}[/bold green]")
 
     @staticmethod
     def dim(message: str):
+        if (port := get_interaction()) is not None:
+            port.emit("detail", {"text": str(message)})
+            return
         logger.info("%s", message)
         console.print(f"[dim]{message}[/dim]")
 
-    print = staticmethod(console.print)
+    @staticmethod
+    def print(*objects: object, **kwargs: object) -> None:
+        if (port := get_interaction()) is not None:
+            port.emit('detail', {'text': ' '.join(str(o) for o in objects)})
+            return
+        terminal_print = cast(Callable[..., None], console.print)
+        terminal_print(*objects, **kwargs)
 
     @staticmethod
     def run_with_live_output(
@@ -109,6 +146,9 @@ class UI:
 
         Returns the CompletedProcess (stdout contains all captured output).
         """
+        if get_interaction() is not None:
+            from core.process_output import run_output
+            return run_output(cmd, title=title)
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
@@ -168,6 +208,28 @@ class UI:
         )
 
 
+_P = ParamSpec('_P')
+_R = TypeVar('_R')
+
+
+def _interactive(function: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Keep terminal implementations intact; web workers cannot reach stdin."""
+    signature = inspect.signature(function)
+    @wraps(function)
+    def dispatch(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        port = get_interaction()
+        if port is None:
+            return function(*args, **kwargs)
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        result = port.request_input(function.__name__, cast(dict[str, JSON], dict(bound.arguments)))
+        if function.__name__ == 'ask_before_step':
+            return cast(_R, tuple(cast(list[JSON], result)))
+        return cast(_R, result)
+    return dispatch
+
+
+@_interactive
 def ask_completed_pipeline(step_names: list[str]) -> int | None:
     """Select a step to revisit after resuming a completed pipeline."""
     if not step_names:
@@ -183,6 +245,7 @@ def ask_completed_pipeline(step_names: list[str]) -> int | None:
     return choice if type(choice) is int and 0 <= choice < len(step_names) else None
 
 
+@_interactive
 def ask_before_step(step_name: str, *, has_previous: bool, timeout_s: float = 60.0) -> tuple[str, str | None]:
     """Ask what to do BEFORE starting a step.
 
@@ -363,6 +426,7 @@ def _timeout(
             pass
 
 
+@_interactive
 def ask_resume_state(protocol_name: str) -> bool:
     """Ask whether to resume from a saved pipeline state.
 
@@ -387,6 +451,7 @@ def ask_resume_state(protocol_name: str) -> bool:
     return choice == "Resume from saved state"
 
 
+@_interactive
 def ask_reuse_generated_component(component_name: str, path: str) -> bool:
     """Ask whether a validated generated component should be reused."""
     console.print()
@@ -407,6 +472,7 @@ def ask_reuse_generated_component(component_name: str, path: str) -> bool:
     return choice == "Reuse existing component"
 
 
+@_interactive
 def ask_after_fix_failure(step_title: str) -> str:
     """Ask user what to do after auto-fix retries are exhausted.
 
@@ -436,6 +502,7 @@ def ask_after_fix_failure(step_title: str) -> str:
     return "exit"
 
 
+@_interactive
 def ask_skip_verification(step_title: str) -> bool:
     """Ask whether to skip a time-consuming verification step.
 
@@ -460,7 +527,8 @@ def ask_skip_verification(step_title: str) -> bool:
     return choice == "Skip verification"
 
 
-def ask_mutator_failure_action() -> Literal["repair", "disable", "exit"]:
+@_interactive
+def ask_mutator_failure_action(*, repair_available: bool | None = None) -> Literal["repair", "disable", "exit"]:
     """Choose how to handle unacceptable [N] results; cancellation stops."""
     choice = questionary.select(
         "How would you like to handle these [N] mutators?",
@@ -477,6 +545,7 @@ def ask_mutator_failure_action() -> Literal["repair", "disable", "exit"]:
     return "exit"
 
 
+@_interactive
 def ask_reuse_diagnosis(protocol_name: str) -> bool:
     """Ask whether to reuse an existing DataModel diagnosis report."""
     console.print()
@@ -494,6 +563,7 @@ def ask_reuse_diagnosis(protocol_name: str) -> bool:
     return choice == "Reuse existing diagnosis (skip diagnosis)"
 
 
+@_interactive
 def ask_wait_for_fix(step_title: str) -> None:
     """Pause and wait for the user to manually fix files, then press Enter."""
     console.print()
@@ -506,6 +576,7 @@ def ask_wait_for_fix(step_title: str) -> None:
     input()
 
 
+@_interactive
 def ask_select_types(packet_types: list[str], protocol: str) -> list[str]:
     """Ask user to select packet types for mutator generation.
 
@@ -531,6 +602,7 @@ def ask_select_types(packet_types: list[str], protocol: str) -> list[str]:
     return selected
 
 
+@_interactive
 def ask_generate_custom_data_elements(protocol: str, element_names: list[str]) -> bool:
     """Require approval before implementing protocol-specific DSL scalar types."""
     console.print()
@@ -549,6 +621,7 @@ def ask_generate_custom_data_elements(protocol: str, element_names: list[str]) -
     return choice == "Generate custom elements"
 
 
+@_interactive
 def ask_regenerate(what: str, protocol: str) -> bool:
     """Ask whether to regenerate existing generated code.
 
@@ -573,6 +646,7 @@ def ask_regenerate(what: str, protocol: str) -> bool:
     return choice == "Regenerate"
 
 
+@_interactive
 def ask_for_hint(step_title: str) -> str:
     """Ask user for a free-text hint to guide the LLM fix. No timeout."""
     console.print()

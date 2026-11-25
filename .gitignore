@@ -20,3 +20,5 @@ __MACOSX/
 tmp
 
 backups
+artifacts
+agent-reference

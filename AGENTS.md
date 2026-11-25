@@ -56,7 +56,7 @@ peach_dsl/               # Typed declarative DataModel DSL, Pyright validation, 
 core/datamodel_dsl.py    # DSL manifest validation, deterministic root generation, and local compilation CLI.
 core/mutator_codegen.py  # DSL mutator plan, generated partial classes, manifest and scoped compilation.
 core/peach_runtime.py    # Local dotnet validator execution, protocol plugin isolation and logs.
-docs/peach-dsl.md        # Authoritative DSL language reference for agents and developers.
+agent-reference/peach-dsl.md        # Authoritative DSL language reference for agents and developers.
 pipeline/base.py         # BasePipeline: step orchestration loop, call_agent(), token tracking, state save.
 pipeline/peach.py        # Lightweight PeachPipeline composition root and step ordering.
 pipeline/peach_steps/    # Peach implementations split by discovery, DataModel, mutator, and compilation steps.
@@ -90,12 +90,25 @@ reasons. See `docs/mutator-assessment.md`. Missing required methods must fail co
 - **Global config**: `config.py` uses module-level mutable state. `build_config_from_args()` must be called before any getter.
 - **Pipeline state**: Persisted to `logs/<proto>/pipeline_state.json` (gitignored) alongside tool lifecycle logs. Contains `packet_types`, `data_type_analysis`, and `token_usage_*`. Atomic writes via temp file + `os.replace()`. Older `.pipeline_state/<proto>.json` files are migrated automatically. On startup, if a saved state exists for the protocol, the user is asked whether to resume or start fresh.
 - **Agent tools**: Agents get scoped file/DSL tools, CoreCLR DLL reflection, C# 12 compilation (`dotnet`), data validation, and RFC search as required by each step.
-- **DSL source of truth**: DataModel agents must read `docs/peach-dsl.md`, write only generated DSL modules, and validate them with `Validate_Peach_DSL_Module` / `Validate_Peach_DSL`. Peach runtime scripts continue to consume the compiled `datamodel.xml`.
+- **DSL source of truth**: DataModel agents must read `agent-reference/peach-dsl.md`, write only generated DSL modules, and validate them with `Validate_Peach_DSL_Module` / `Validate_Peach_DSL`. Peach runtime scripts continue to consume the compiled `datamodel.xml`.
 - **DataModel report conversion**: `tests/datamodel/run_datamodel_test.sh` converts Peach validator report nodes to compact DSL-path text in `datamodel_error_report.txt` immediately after validation. When every `@PacketUnion` candidate is rejected solely by its `packet_type` token, the converter keeps only the candidate that parsed furthest (first on ties); ordinary Unions are not filtered this way. The converter otherwise does not analyze, rank, deduplicate, or filter failures; the diagnosis agent performs root-cause analysis and writes `datamodel_diagnosis.json`. Repair agents read only the final diagnosis and referenced DSL modules.
 - **Peach SDK**: `setup.sh` publishes the full .NET 8 runtime into `peach/sdk/`, including validators, dependencies and runtime configurations. `PEACH_SDK_DIR` can override this location. `dotnet_tools.py` uses CoreCLR and loads the SDK at import time; setup must run first. The `codex/legacy-support` branch preserves the prior backend.
 - **Token tracking**: Each `call_agent()` creates a local `TokenUsageTracker` (per-invocation, thread-safe). Tracks `prompt_tokens`, `completion_tokens`, `cached_tokens`, and `calls` (LLM API invocations). Summarized at pipeline end.
 - **Model configuration**: Set via environment variables. `LLM_PEACH_MODEL` / `LLM_PEACH_TEMPERATURE` override `LLM_MODEL` / `LLM_TEMPERATURE`. Defaults: `gpt-5.4` / 0.7.
 - **`fix_verify_loop`**: Generic verify → fix → re-verify loop in `BasePipeline`. Up to 3 auto-retries, then interactive fallback (stop / provide hint and retry). Used by Peach Step 3. Step 5 asks the user to repair or disable `[N]` mutators after each verification, then rebuilds and retests affected packets. `[N]` means ERROR > 0 or PASS = 0; `[P]` is accepted even with some FAIL/UNCHANGED iterations; `[-]` is skipped.
+
+## Chat generation policy
+
+The web chat uses a chat-owned dispatch queue (`chat-backend/agent.py`,
+`workflow.py`, `port.py`). Workers wait for scheduling decisions and streamed
+stage summaries. Only completed packet extraction and completed DataModel
+generation plus validation require user confirmation, with a default Continue
+button; stage-start and implementation questions are resolved automatically.
+Web mutator validation automatically repairs each `[N]` mutator for up to three
+rounds. Mutators without an editable repair target or still invalid after three
+rounds are persistently disabled, rebuilt and retested; generation then continues.
+The CLI retains the interactive policy documented above. Internal evidence stays
+in stage records; the chat displays one work indicator and assistant summaries.
 
 ## Sibling project: ../llm-peach
 

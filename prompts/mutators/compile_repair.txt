@@ -1,3 +1,0 @@
-
-Host compiler diagnostics requiring repair:
-{{diagnostics}}

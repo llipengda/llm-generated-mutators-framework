@@ -1,66 +1,26 @@
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Collection, Mapping, Literal, cast
+from typing import Awaitable, Callable, Collection, cast
 
 import langchain.agents as _langchain_agents
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import MemorySaver
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import HumanMessage
 from langchain_core.retrievers import BaseRetriever
 
-from core.prompts import render_prompt
+from prompts import join_prompt_sections
+from prompts import system as system_prompts
 from core.config import get_language, get_protocol_name
 from core.language import language_instructions
 from core.agent_types import AgentGraph
 from core.tools import get_tools, make_rfc_search
 from core.tool_result import DotNetBuildData, ToolResult
 
-# ---------------------------------------------------------------------------
-# Monkey-patch: preserve reasoning_content round-trip through LangChain
-# ---------------------------------------------------------------------------
-import langchain_openai.chat_models.base as _lc_base
+from core.model_compat import install_reasoning_compat
 
-_original_dict_to_message = cast(
-    Callable[[Mapping[str, Any]], BaseMessage],
-    getattr(_lc_base, "_convert_dict_to_message"),
-)
-_original_message_to_dict = cast(
-    Callable[[BaseMessage, Literal["chat/completions", "responses"]], dict[str, Any]],
-    getattr(_lc_base, "_convert_message_to_dict"),
-)
-
-
-def _patched_dict_to_message(_dict: Mapping[str, Any]) -> BaseMessage:
-    msg = _original_dict_to_message(_dict)
-    if isinstance(msg, AIMessage):
-        reasoning = _dict.get("reasoning_content")
-        if reasoning:
-            cast(dict[str, Any], getattr(msg, "additional_kwargs"))[
-                "reasoning_content"
-            ] = reasoning
-    return msg
-
-
-def _patched_message_to_dict(
-    message: BaseMessage,
-    api: Literal["chat/completions", "responses"] = "chat/completions",
-) -> dict[str, Any]:
-    msg_dict = _original_message_to_dict(message, api)
-    if isinstance(message, AIMessage):
-        reasoning = cast(dict[str, Any], getattr(message, "additional_kwargs")).get(
-            "reasoning_content"
-        )
-        if reasoning:
-            msg_dict["reasoning_content"] = reasoning
-    return msg_dict
-
-
-setattr(_lc_base, "_convert_dict_to_message", _patched_dict_to_message)
-setattr(_lc_base, "_convert_message_to_dict", _patched_message_to_dict)
-# ---------------------------------------------------------------------------
-
+install_reasoning_compat()
 
 def _env_float(key: str, default: float) -> float:
     val = os.environ.get(key)
@@ -87,7 +47,7 @@ class AgentConfig:
         default_factory=lambda: _env_float("LLM_TEMPERATURE", 0.7)
     )
     reasoning_format: str | None = field(default_factory=_env_reasoning_format)
-    system_prompt: str = render_prompt("system/default.txt")
+    system_prompt: str = system_prompts.default()
     language: str = "en"
 
 
@@ -178,5 +138,5 @@ def build_agent_graph(
         tools=selected_tools,
         checkpointer=memory,
         middleware=[_LanguageMiddleware(config.language)],
-        system_prompt=f"{config.system_prompt}\n\n{language_instructions(config.language)}"
+        system_prompt=join_prompt_sections(config.system_prompt, language_instructions(config.language))
     ))

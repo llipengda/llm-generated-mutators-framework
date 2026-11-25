@@ -1,1 +1,0 @@
-Compile the complete generated DSL and validate its derived Pit XML.

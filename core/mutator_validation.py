@@ -10,6 +10,7 @@ from core.mutator_codegen import MutatorSpec, PacketMutatorPlan
 
 
 REPORT_HEADER = "Mutator Test Results:"
+MAX_MUTATOR_REPAIRS = 3
 COMMAND_FAILURE_PREFIX = "[ERROR] Mutator validator command failed"
 _RESULT = re.compile(
     r"\[(P|N)\] (\w+) TOTAL=(\d+) PASS=(\d+) FAIL=(\d+) ERROR=(\d+) UNCHANGED=(\d+)"
@@ -120,7 +121,13 @@ def require_semantic_repair(spec: MutatorSpec, issue: MutatorIssue) -> None:
     generated_frame = re.search(
         re.escape(spec.class_name) + r"\.(?:supportedDataElement|\.ctor)\s*\(", issue.evidence,
     )
-    if not spec.hooks or generated_frame:
+    if not spec.hooks:
+        raise RuntimeError(
+            f"{spec.class_name} has no editable semantic hook. Automatic partial-source "
+            f"repair cannot modify its generator/SDK implementation; the result alone "
+            f"does not establish the root cause.\n{issue.evidence}"
+        )
+    if generated_frame:
         raise RuntimeError(
             f"{spec.class_name} failed in generated code or the structural SDK. "
             f"Fix the generator/SDK rather than editing partial sources.\n{issue.evidence}"

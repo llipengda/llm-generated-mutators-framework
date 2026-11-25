@@ -4,9 +4,10 @@ from contextlib import ExitStack
 import json
 import unittest
 from unittest.mock import Mock, patch
+from types import SimpleNamespace
 
 import httpx
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 
@@ -18,6 +19,25 @@ from pipeline.peach import PeachPipeline
 
 
 class AgentLanguageTests(unittest.TestCase):
+    def test_packet_discovery_has_only_rfc_search_even_when_other_tools_exist(self) -> None:
+        from pipeline.peach_steps.discovery import ProtocolDiscoverySteps
+        harness = Mock()
+        harness.protocol_name = 'http'
+        harness.state = {}
+        harness.agent_config = AgentConfig()
+        harness.call_agent.return_value = {'messages': [AIMessage(content='GET, POST')]}
+        search = SimpleNamespace(name='RFC_Search')
+        dangerous = [SimpleNamespace(name=name) for name in ('Write_File', 'Apply_Patch', 'Build_DotNet_DLL', 'Validate_Peach_DSL')]
+        with patch('core.agent.ChatOpenAI'), patch('core.agent.make_rfc_search', return_value=search), \
+            patch('core.agent.get_tools', return_value=dangerous) as tools, \
+            patch('core.agent._langchain_agents.create_agent') as create:
+            ProtocolDiscoverySteps.step_1_packet_types_extraction(harness)
+        self.assertEqual(create.call_args.kwargs['tools'], [search])
+        self.assertEqual(tools.call_args.kwargs['write_files'], ())
+        self.assertEqual(tools.call_args.kwargs['write_roots'], ())
+        self.assertIs(harness.call_agent.call_args.kwargs['agent_graph'], create.return_value)
+        self.assertEqual(harness.state['packet_types'], ['GET', 'POST'])
+
     def setUp(self) -> None:
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)

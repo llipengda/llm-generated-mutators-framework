@@ -10,18 +10,19 @@ import re
 import tempfile
 from typing import cast
 
-from core.prompts import render_prompt
+from prompts import mutators as mutators_prompts
 from core.mutator_codegen import MutatorPlan, PacketMutatorPlan
 
 
-SEMANTIC_VALUE_CRITERION = render_prompt("mutators/semantic_value_criterion.txt")
+SEMANTIC_VALUE_CRITERION = mutators_prompts.SEMANTIC_VALUE_CRITERION
 _ROOT = Path(__file__).resolve().parents[1]
-RANDOM_BASELINE_DOCUMENT = _ROOT / "docs" / "random-mutation-baseline.md"
+RANDOM_BASELINE_DOCUMENT = _ROOT / "agent-reference" / "random-mutation-baseline.md"
 
 
 @dataclass(frozen=True)
 class FieldAssessment:
     path: str
+    operation: str
     generate: bool
     reason: str
 
@@ -39,22 +40,18 @@ def assessment_path(packet: PacketMutatorPlan) -> Path:
 
 
 def assessment_prompt(plan: MutatorPlan, packet: PacketMutatorPlan) -> str:
-    fields: dict[str, list[str]] = {}
-    for spec in packet.mutators:
-        fields.setdefault(spec.path, []).append(spec.operation)
     prefix = ""
-    if fields:
-        first = next(iter(fields))
+    if packet.mutators:
+        first = packet.mutators[0].path
         parent, separator, tail = first.partition(".packet_union.")
         alternative, dot, _ = tail.partition(".")
         if separator and dot:
             prefix = parent + separator + alternative + "."
     candidates = "\n".join(
-        f"{index}|{path.removeprefix(prefix) if prefix else path}|{','.join(operations)}"
-        for index, (path, operations) in enumerate(fields.items())
+        f"{index}|{spec.path.removeprefix(prefix) if prefix else spec.path}|{spec.operation}"
+        for index, spec in enumerate(packet.mutators)
     )
-    return render_prompt(
-        "mutators/assessment.txt",
+    return mutators_prompts.assessment(
         plan_protocol=plan.protocol,
         packet_packet_type=packet.packet_type,
         plan_dsl_dir=plan.dsl_dir,
@@ -87,7 +84,7 @@ def parse_assessment(text: str, packet: PacketMutatorPlan) -> PacketAssessment:
     raw_fields = data.get("decisions")
     if not isinstance(raw_fields, list):
         raise ValueError("assessment decisions must be a JSON array")
-    paths = tuple(dict.fromkeys(spec.path for spec in packet.mutators))
+    candidates = packet.mutators
     decisions: dict[int, FieldAssessment] = {}
     for raw_field in cast(list[object], raw_fields):
         if not isinstance(raw_field, list):
@@ -96,20 +93,20 @@ def parse_assessment(text: str, packet: PacketMutatorPlan) -> PacketAssessment:
         if len(row) != 3:
             raise ValueError("each decision must be [candidate id, boolean, brief reason]")
         index, generate, reason = row
-        if type(index) is not int or index < 0 or index >= len(paths) or index in decisions:
+        if type(index) is not int or index < 0 or index >= len(candidates) or index in decisions:
             raise ValueError(f"unexpected or duplicate candidate id: {index}")
         if not isinstance(generate, bool):
             raise ValueError(f"generate must be a JSON boolean for candidate {index}")
-        decisions[index] = FieldAssessment(paths[index], generate, _text(reason, "reason"))
-    missing = set(range(len(paths))) - decisions.keys()
+        decisions[index] = FieldAssessment(candidates[index].path, candidates[index].operation, generate, _text(reason, "reason"))
+    missing = set(range(len(candidates))) - decisions.keys()
     if missing:
         raise ValueError("assessment omitted candidate ids: " + ", ".join(map(str, sorted(missing))))
-    return PacketAssessment(packet.packet_type, tuple(decisions[index] for index in range(len(paths))))
+    return PacketAssessment(packet.packet_type, tuple(decisions[index] for index in range(len(candidates))))
 
 
 def filter_packet(packet: PacketMutatorPlan, assessment: PacketAssessment) -> PacketMutatorPlan:
-    retained = {field.path for field in assessment.fields if field.generate}
-    specs = tuple(spec for spec in packet.mutators if spec.path in retained)
+    retained = {(field.path, field.operation) for field in assessment.fields if field.generate}
+    specs = tuple(spec for spec in packet.mutators if (spec.path, spec.operation) in retained)
     if specs == packet.mutators:
         return packet
     return PacketMutatorPlan(packet.packet_type, packet.generated_file, packet.semantic_file,
@@ -119,11 +116,11 @@ def filter_packet(packet: PacketMutatorPlan, assessment: PacketAssessment) -> Pa
 def save_assessment(plan: MutatorPlan, packet: PacketMutatorPlan, assessment: PacketAssessment) -> Path:
     destination = assessment_path(packet)
     data = {
-        "version": 1, "protocol": plan.protocol, "packet_type": assessment.packet_type,
+        "version": 2, "protocol": plan.protocol, "packet_type": assessment.packet_type,
         "criterion": SEMANTIC_VALUE_CRITERION,
         "fields": [{
             "path": field.path, "generate": field.generate, "reason": field.reason,
-            "operations": [spec.operation for spec in packet.mutators if spec.path == field.path],
+            "operation": field.operation,
         } for field in assessment.fields],
     }
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -140,12 +137,12 @@ def save_assessment(plan: MutatorPlan, packet: PacketMutatorPlan, assessment: Pa
 
 
 def assessment_notes(packet: PacketMutatorPlan) -> str:
-    """Pass only retained-field reasons to the implementation agent."""
+    """Pass retained operation reasons, including legacy field-level reports."""
     path = assessment_path(packet)
     if not path.is_file():
         return ""
     data = _object(json.loads(path.read_text(encoding="utf-8")), "saved assessment")
-    retained = {spec.path for spec in packet.mutators}
+    retained = {(spec.path, spec.operation) for spec in packet.mutators}
     fields = data.get("fields")
     if not isinstance(fields, list):
         raise ValueError("saved assessment fields must be a JSON array")
@@ -153,6 +150,13 @@ def assessment_notes(packet: PacketMutatorPlan) -> str:
     for raw_field in cast(list[object], fields):
         field = _object(raw_field, "saved field assessment")
         target = _text(field.get("path"), "path")
-        if field.get("generate") is True and target in retained:
-            notes.append(f"{target}: {_text(field.get('reason'), 'reason')}")
+        # Version 1 stored one decision for all operations at a path.
+        operations = ([field["operation"]] if data.get("version") == 2
+                      else field.get("operations", []))
+        if not isinstance(operations, list):
+            raise ValueError("saved assessment operations must be a JSON array")
+        for operation in operations:
+            operation = _text(operation, "operation")
+            if field.get("generate") is True and (target, operation) in retained:
+                notes.append(f"{target} [{operation}]: {_text(field.get('reason'), 'reason')}")
     return "\n".join(notes)

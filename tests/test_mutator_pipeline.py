@@ -113,7 +113,7 @@ class MutatorPipelineTests(unittest.TestCase):
         return {"messages": [AIMessage(content=json.dumps({
             "decisions": [[index, path in retained,
                            "unique protocol case" if path in retained else "random baseline is sufficient"]
-                          for index, path in enumerate(dict.fromkeys(spec.path for spec in packet.mutators))],
+                          for index, path in enumerate(spec.path for spec in packet.mutators)],
         }))]}
 
     def test_packet_assessment_precedes_sources_and_only_retained_fields_are_generated(self) -> None:
@@ -476,6 +476,45 @@ class MutatorPipelineTests(unittest.TestCase):
                         self.pipeline.step_5_mutator_validation_and_fix()
                 self.assertFalse(self.pipeline.prompts)
 
+    def test_structural_failure_does_not_block_semantic_repair_in_same_packet(self) -> None:
+        cast(SimpleNamespace, self.packet.mutators[0]).hooks = ()
+        self.issue_log('unchanged', 'DemoMutateValue', 'blocked structural evidence')
+        self.issue_log('unchanged', 'DemoMutateOther', 'editable body mutation evidence')
+        initial = self.report(
+            '[N] DemoMutateValue TOTAL=100 PASS=0 FAIL=0 ERROR=0 UNCHANGED=100',
+            '[N] DemoMutateOther TOTAL=100 PASS=0 FAIL=0 ERROR=0 UNCHANGED=100',
+        )
+        retest = self.issue_report()
+        with self.patched(), patch(f'{_TARGET}.UI.run_with_live_output', side_effect=[
+            subprocess.CompletedProcess([], 0, initial, ''),
+            subprocess.CompletedProcess([], 0, retest, ''),
+        ]) as verify, patch(f'{_TARGET}.compile_packet', return_value=subprocess.CompletedProcess([], 0, '', '')), \
+            patch(f'{_TARGET}.disable_mutators') as disable:
+            with self.assertRaisesRegex(RuntimeError, 'No editable semantic repair targets remain'):
+                self.pipeline.step_5_mutator_validation_and_fix()
+        self.assertEqual(len(self.pipeline.prompts), 1)
+        self.assertIn('editable body mutation evidence', self.pipeline.prompts[0])
+        self.assertNotIn('blocked structural evidence', self.pipeline.prompts[0])
+        self.assertEqual(verify.call_count, 2)
+        self.assertEqual(verify.call_args.args[0][-1], 'DemoMutateOther,DemoMutateValue')
+        disable.assert_not_called()
+
+    def test_blocked_packet_does_not_prevent_another_packet_from_being_repaired(self) -> None:
+        from core.mutator_validation import MutatorIssue, MutatorResult
+        blocked = self.make_packet('blocked', ('BlockedStructural',))
+        cast(SimpleNamespace, blocked.mutators[0]).hooks = ()
+        cast(SimpleNamespace, self.plan).packets = (blocked, self.packet)
+        issues = (
+            MutatorIssue(MutatorResult('BlockedStructural', total=100, unchanged=100), 'blocked packet evidence'),
+            MutatorIssue(MutatorResult('DemoMutateValue', total=100, errors=100), 'semantic packet evidence'),
+        )
+        with self.patched(), patch(f'{_TARGET}.compile_packet', return_value=subprocess.CompletedProcess([], 0, '', '')) as build:
+            self.pipeline._repair_mutator_packets(self.plan, (blocked, self.packet), issues)
+        self.assertEqual(len(self.pipeline.prompts), 1)
+        self.assertIn('semantic packet evidence', self.pipeline.prompts[0])
+        self.assertNotIn('blocked packet evidence', self.pipeline.prompts[0])
+        build.assert_called_once_with(self.plan, self.packet)
+
     def test_saved_reports_and_standalone_summary_can_be_reused(self) -> None:
         directory = self.root / "mutator_test_logs"
         directory.mkdir()
@@ -547,6 +586,67 @@ class MutatorPipelineTests(unittest.TestCase):
             with self.subTest(response=response), patch("core.ui.questionary.select") as select:
                 select.return_value.ask.return_value = response
                 self.assertEqual(ask_mutator_failure_action(), expected)
+
+    def test_web_disables_unrepairable_and_three_times_failed_mutators_and_keeps_passes(self) -> None:
+        self.packet = self.make_packet('request', ('DemoMutateValue', 'DemoMutateOther', 'Accepted'))
+        cast(SimpleNamespace, self.plan).packets = (self.packet,)
+        cast(SimpleNamespace, self.packet.mutators[1]).hooks = ()
+        self.issue_log('unchanged', 'DemoMutateValue', 'repairable failure')
+        self.issue_log('unchanged', 'DemoMutateOther', 'unrepairable failure')
+        good = '[P] Accepted TOTAL=100 PASS=100 FAIL=0 ERROR=0 UNCHANGED=0'
+        failure = '[N] DemoMutateValue TOTAL=100 PASS=0 FAIL=0 ERROR=0 UNCHANGED=100'
+        initial = self.report(failure, '[N] DemoMutateOther TOTAL=100 PASS=0 FAIL=0 ERROR=0 UNCHANGED=100', good)
+        pending = self.report(failure, '[-] DemoMutateOther', good)
+        final = self.report('[-] DemoMutateValue', '[-] DemoMutateOther', good)
+        disabled: list[list[str]] = []
+
+        def disable(plan: MutatorPlan, names: list[str]) -> MutatorPlan:
+            disabled.append(names)
+            for packet in plan.packets:
+                for spec in packet.mutators:
+                    if spec.class_name in names:
+                        cast(SimpleNamespace, spec).enabled = False
+            return plan
+
+        with self.patched(), patch(f'{_TARGET}.get_interaction', return_value=Mock()), \
+            patch(f'{_TARGET}.ask_mutator_failure_action', side_effect=lambda **kwargs: 'repair' if kwargs['repair_available'] else 'disable') as choose, \
+            patch(f'{_TARGET}.disable_mutators', side_effect=disable), \
+            patch(f'{_TARGET}.compile_packet', return_value=subprocess.CompletedProcess([], 0, '', '')), \
+            patch(f'{_TARGET}.UI.run_with_live_output', side_effect=[subprocess.CompletedProcess([], 0, output, '') for output in (initial, pending, pending, pending, final)]) as verify:
+            self.pipeline.step_5_mutator_validation_and_fix()
+        self.assertEqual(disabled, [['DemoMutateOther'], ['DemoMutateValue']])
+        self.assertEqual(len(self.pipeline.prompts), 3)
+        self.assertEqual(verify.call_count, 5)
+        self.assertEqual([call.kwargs['repair_available'] for call in choose.call_args_list], [False, True, True, True, False])
+        self.assertTrue(self.packet.mutators[2].enabled)
+
+    def test_web_gives_new_failure_its_own_three_repair_attempts(self) -> None:
+        value_fail = '[N] DemoMutateValue TOTAL=100 PASS=0 FAIL=0 ERROR=0 UNCHANGED=100'
+        other_fail = '[N] DemoMutateOther TOTAL=100 PASS=0 FAIL=0 ERROR=0 UNCHANGED=100'
+        self.issue_log('unchanged', 'DemoMutateValue')
+        self.issue_log('unchanged', 'DemoMutateOther')
+        outputs = [self.issue_report(), self.report(value_fail, other_fail),
+                   self.report(value_fail, other_fail), self.report(value_fail, other_fail),
+                   self.report('[-] DemoMutateValue', other_fail),
+                   self.report('[-] DemoMutateValue', '[-] DemoMutateOther')]
+
+        def disable(plan: MutatorPlan, names: list[str]) -> MutatorPlan:
+            for spec in self.packet.mutators:
+                if spec.class_name in names:
+                    cast(SimpleNamespace, spec).enabled = False
+            return plan
+
+        with self.patched(), patch(f'{_TARGET}.get_interaction', return_value=Mock()), \
+            patch(f'{_TARGET}.ask_mutator_failure_action', side_effect=lambda **kwargs: 'repair' if kwargs['repair_available'] else 'disable'), \
+            patch(f'{_TARGET}.disable_mutators', side_effect=disable) as disabled, \
+            patch(f'{_TARGET}.compile_packet', return_value=subprocess.CompletedProcess([], 0, '', '')), \
+            patch(f'{_TARGET}.UI.run_with_live_output', side_effect=[subprocess.CompletedProcess([], 0, output, '') for output in outputs]), \
+            patch.object(self.pipeline, '_repair_mutator_packets') as repair:
+            self.pipeline.step_5_mutator_validation_and_fix()
+        self.assertEqual([call.args[1] for call in disabled.call_args_list], [['DemoMutateValue'], ['DemoMutateOther']])
+        attempts = [issue.result.name for call in repair.call_args_list for issue in call.args[2]]
+        self.assertEqual(attempts.count('DemoMutateValue'), 3)
+        self.assertEqual(attempts.count('DemoMutateOther'), 3)
 
     def test_scoped_build_tool_has_no_path_parameters_or_generic_compiler(self) -> None:
         result = tool_success("compiled", "compiled", DotNetBuildData(

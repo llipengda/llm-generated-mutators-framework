@@ -1,13 +1,16 @@
 import json
 from pathlib import Path
 
-from core.prompts import render_prompt
+from prompts import join_prompt_sections
+from prompts import common as common_prompts
+from prompts import datamodel as datamodel_prompts
 from core.agent import build_agent_graph
+from core.interaction import report_progress
 from pipeline.peach_steps.common import PeachStepMixin
 from core.ui import UI, ask_reuse_diagnosis
 
 
-_PEACH_DSL_GUIDE = Path(__file__).resolve().parents[2] / "docs" / "peach-dsl.md"
+_PEACH_DSL_GUIDE = Path(__file__).resolve().parents[2] / "agent-reference" / "peach-dsl.md"
 
 
 def _validator_summary(output: str) -> str | None:
@@ -53,6 +56,7 @@ def _datamodel_diagnosis_read_files(
 
 class DatamodelValidationSteps(PeachStepMixin):
     def verify_datamodel(self):
+        report_progress(2, '正在使用数据包检查解析与还原结果…')
         cmd = [
             "./tests/datamodel/run_datamodel_test.sh",
             self.protocol_lower,
@@ -98,8 +102,7 @@ class DatamodelValidationSteps(PeachStepMixin):
                     "Datamodel test script did not generate the DSL error report: "
                     f"{converted_report_path}"
                 )
-            prompt = render_prompt(
-                "datamodel/diagnosis.txt",
+            prompt = datamodel_prompts.diagnosis(
                 protocol_name=self.protocol_name,
                 validator_summary=validator_summary,
                 converted_report_path=converted_report_path,
@@ -188,15 +191,12 @@ class DatamodelValidationSteps(PeachStepMixin):
             )
 
             UI.warning_rule("Step 3: Applying Datamodel Auto-fix")
-            prompt = render_prompt(
-                "datamodel/repair.txt",
+            prompt = datamodel_prompts.repair(
                 protocol_name=self.protocol_name,
                 protocol_lower=self.protocol_lower,
             )
             if hint:
-                prompt += (
-                    render_prompt("shared/user_guidance.txt", hint=hint)
-                )
+                prompt = join_prompt_sections(prompt, common_prompts.user_guidance(hint=hint))
 
             self.call_agent(
                 prompt,

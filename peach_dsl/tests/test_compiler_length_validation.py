@@ -648,9 +648,10 @@ class LengthValidationTests(unittest.TestCase):
                     assert flags is not None
                     self.assertEqual(flags.get("size"), "8")
                     self.assertEqual(flags.get("endian"), endian)
+                    positions = ("0", "3") if endian == "big" else ("5", "0")
                     self.assertEqual(
                         [(f.get("name"), f.get("size"), f.get("position")) for f in flags],
-                        [("first", "3", "0"), ("second", "5", "3")],
+                        [("first", "3", positions[0]), ("second", "5", positions[1])],
                     )
                     self.assertEqual(flags[0].get("value"), "5")
                     self.assertEqual(flags[0].get("token"), "true")

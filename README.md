@@ -22,8 +22,8 @@ Python packages are declared in `pyproject.toml` and locked in `uv.lock`:
 - `core/` — runtime core for configuration, agents, RAG, tools, UI,
   logging, state, and typed tool results.
 - `pipeline/` — Peach pipeline orchestration and step implementations.
-- `prompts/` — editable model prompts and tool descriptions, with fixed rules
-  and output formats written directly in each task; see [the prompt index](prompts/README.md).
+- `prompts/` — Python functions for model prompts and tool descriptions, grouped
+  by task with shared rules and paragraph composition; see [the prompt index](prompts/README.md).
 - `peach_dsl/` — declarative DataModel DSL, compiler, error mapping, and tests.
 - `core/datamodel_dsl.py` and `core/datamodel_diagnoser.py` — standalone CLI entry points.
 - `experiments/mqtt/` — MQTT Random / LLM fuzzing and coverage comparison scripts.
@@ -53,8 +53,11 @@ LLM_TEMPERATURE=                         # Sampling temperature
 
 # Peach DSL DataModel generation (optional)
 # LLM_PEACH_DATAMODEL_GROUP_SIZE=4
-# LLM_PEACH_DATAMODEL_WORKERS=6
+# LLM_PEACH_DATAMODEL_WORKERS=12
 # LLM_PEACH_DATAMODEL_ASSEMBLY_RETRIES=2
+
+# Packet-local mutator assessment, generation, compilation and repair (optional)
+# LLM_PEACH_MUTATOR_WORKERS=12
 
 # --- Embedding (RAG) ---
 LLM_EMBEDDING_MODEL=    # Embedding model for RFC vector store
@@ -65,6 +68,14 @@ LLM_EMBEDDING_API_KEY=     # Embedding API key (falls back to OPENAI_API_KEY)
 # RAG_CACHE_DIR=.cache/rag                     # Vector store cache directory (default)
 # RAG_DISABLE_CACHE=1                          # Set to 1 to skip caching
 ```
+
+DataModel family generation and packet-local mutator generation/repair each default
+to 12 workers, capped by the number of pending tasks. Set
+`LLM_PEACH_DATAMODEL_WORKERS` and `LLM_PEACH_MUTATOR_WORKERS` independently
+to any positive integer (for example, 16). Invalid values use the default;
+values below 1 are clamped to 1. These settings apply to both CLI and web
+generation. Shared DataModel generation must finish before family workers start.
+More workers increase concurrent API requests and local compilation load.
 
 **Why separate embedding config?** The RAG retriever (`rag.py`) uses `LLM_EMBEDDING_*` variables to create a FAISS vector store from the RFC. If your chat LLM provider doesn't support embeddings (e.g., some DeepSeek endpoints), you can point embeddings to a different provider by setting `LLM_EMBEDDING_BASE_URL` and `LLM_EMBEDDING_API_KEY`.
 
@@ -134,7 +145,7 @@ logs and replay samples remain in the protocol output directory.
   This menu waits for your selection; the selected step then uses the normal step prompt.
 - The RFC can be a `.pdf` or a text file.
 - The generated DataModel source uses the DSL language described in
-  [`docs/peach-dsl.md`](docs/peach-dsl.md).
+  [`agent-reference/peach-dsl.md`](agent-reference/peach-dsl.md).
 
 ### Recompile split DataModel DSL
 
@@ -175,12 +186,12 @@ print it to stdout.
 | 1. Packet Types Extraction | Extracts all packet types from the RFC via RAG search. |
 | 2. Datamodel Planning & Generation | One planning call reports only concrete protocol-field encodings that require custom scalar support and produces the split DataModel manifest from the same RFC evidence. Unsupported scalars require explicit approval and receive protocol-prefixed `ExtendedType` names. `shared_model.py` is generated and Pyright-checked first; family modules are then generated in parallel and Pyright-checked before one integrated compilation. |
 | 3. Datamodel Validation & Fix | Parses seeds through the compiled Pit and compares re-serialized bytes. The test script immediately converts every Peach report node to compact DSL-path text in `datamodel_error_report.txt`; it performs no root-cause selection. A diagnosis agent analyzes that text and produces a repair plan; the auto-fix agent edits only DSL and recompiles. Up to 3 auto-retries, then interactive fallback. |
-| 4. Mutator Generation | Dispatches packet workers first. Each packet agent assesses all candidate fields against ordinary random mutation, returning only keep/skip and a short reason. The host saves `.assessment.json` and generates `.g.cs` only for retained fields; the LLM implements `.semantic.cs`, then the packet compiles. Up to 4 packets run in parallel. |
+| 4. Mutator Generation | Dispatches packet workers first. Each packet agent assesses all candidate fields against ordinary random mutation, returning only keep/skip and a short reason. The host saves `.assessment.json` and generates `.g.cs` only for retained fields; the LLM implements `.semantic.cs`, then the packet compiles. Up to 12 packets run in parallel by default; configure with `LLM_PEACH_MUTATOR_WORKERS`. |
 | 5. Mutator Validation & Fix | Runs 100 mutation iterations per mutator × seed × element. Reports ERROR if any iteration throws; otherwise summarizes total, PASS, FAIL and UNCHANGED counts. Mutators with ERRORs or PASS=0 must be repaired or disabled. Repairs are grouped by packet's semantic file. Disabling persists per class in the manifest and generates selectors that always return false. Both choices rebuild and retest affected packets; unresolved issues prompt again. Compiler and incomplete-validation errors stop the pipeline; generated-code/SDK failures can be disabled but cannot be repaired by semantic agents. |
 | Final Compilation | Compiles custom DataElement sources and active manifest mutator sources together into `{PROTO}.dll`, including the custom type definitions. |
 
 See [semantic-value assessment](docs/mutator-assessment.md) for selection,
-source ownership and regeneration behavior, and the [SDK reference](docs/llm-peach-sdk.md)
+source ownership and regeneration behavior, and the [SDK reference](agent-reference/llm-peach-sdk.md)
 for implementation APIs.
 
 ## What gets generated
@@ -378,3 +389,11 @@ node --test tests/test_log_viewer.mjs
 - **Embedding API errors**: your chat LLM provider may not support embeddings. Set `LLM_EMBEDDING_BASE_URL` and `LLM_EMBEDDING_API_KEY` to point to a provider that does.
 - **C# compilation errors**: inspect the .NET compiler output and the installed SDK APIs.
 - **Pipeline state corruption**: delete `logs/<protocol>/pipeline_state.json` and restart.
+
+## Conversational generation module
+
+The optional [Peach conversation module](docs/chat-module.md) provides a single
+embeddable React chat panel, specification/seed upload, an agent that explains
+and controls the workflow, and a persistent FastAPI/SSE backend. Run `./start-chat.sh`
+to start both services, then open `http://127.0.0.1:5173`. Press Ctrl+C to stop both.
+The existing command-line workflow remains available.

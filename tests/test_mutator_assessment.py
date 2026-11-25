@@ -33,9 +33,9 @@ class MutatorAssessmentTests(unittest.TestCase):
     def report(self, *, generate_a: bool = True, generate_b: bool = False) -> dict[str, object]:
         return {"decisions": [[index, generate,
                                "specific protocol relationship" if generate else "baseline already covers this"]
-                              for index, generate in enumerate((generate_a, generate_b))]}
+                              for index, generate in enumerate((generate_a, generate_a, generate_b))]}
 
-    def test_field_decision_filters_all_operations_and_persists_before_sources(self) -> None:
+    def test_operation_decisions_persist_before_sources(self) -> None:
         assessment = parse_assessment(json.dumps(self.report()), self.packet)
         packet = filter_packet(self.packet, assessment)
         self.assertEqual([spec.class_name for spec in packet.mutators], ["DemoAdda", "DemoMutatea"])
@@ -44,13 +44,50 @@ class MutatorAssessmentTests(unittest.TestCase):
         self.assertEqual(path, assessment_path(self.packet))
         self.assertEqual(data["criterion"], SEMANTIC_VALUE_CRITERION)
         self.assertNotIn("budget_seconds", data)
-        self.assertEqual(data["fields"][0]["operations"], ["Add", "Mutate"])
-        self.assertFalse(data["fields"][1]["generate"])
-        self.assertIn("request.a: specific protocol relationship", assessment_notes(packet))
+        self.assertEqual(data["version"], 2)
+        self.assertEqual(data["fields"][0]["operation"], "Add")
+        self.assertFalse(data["fields"][2]["generate"])
+        self.assertIn("request.a [Add]: specific protocol relationship", assessment_notes(packet))
         self.assertNotIn("request.b", assessment_notes(packet))
         self.assertFalse(self.packet.generated_file.exists())
         self.assertFalse(self.packet.semantic_file.exists())
         self.assertEqual(len(self.packet.mutators), 3)
+
+    def test_structural_operations_are_independent_of_mutate(self) -> None:
+        from dataclasses import replace
+        specs = tuple(replace(self.packet.mutators[0], operation=operation,
+                              class_name=f"Demo{operation}a")
+                      for operation in ("Add", "Remove", "Repeat", "Mutate"))
+        packet = replace(self.packet, mutators=specs)
+        report = {"decisions": [[i, i != 3, "independent decision"] for i in range(4)]}
+        assessment = parse_assessment(json.dumps(report), packet)
+        filtered = filter_packet(packet, assessment)
+        self.assertEqual([spec.operation for spec in filtered.mutators],
+                         ["Add", "Remove", "Repeat"])
+        save_assessment(self.plan, packet, assessment)
+        notes = assessment_notes(filtered)
+        self.assertIn("[Add]", notes)
+        self.assertIn("[Remove]", notes)
+        self.assertIn("[Repeat]", notes)
+        self.assertNotIn("[Mutate]", notes)
+        # Each structural operation can also be skipped independently.
+        for skipped in range(3):
+            report["decisions"] = [[i, i != skipped, "independent decision"] for i in range(4)]
+            filtered = filter_packet(packet, parse_assessment(json.dumps(report), packet))
+            self.assertNotIn(specs[skipped], filtered.mutators)
+            self.assertIn(specs[3], filtered.mutators)
+
+    def test_legacy_notes_are_limited_to_retained_operations(self) -> None:
+        from dataclasses import replace
+        assessment_path(self.packet).write_text(json.dumps({
+            "version": 1, "fields": [{
+                "path": self.packet.mutators[0].path, "generate": True,
+                "operations": ["Add", "Mutate"], "reason": "legacy reason",
+            }],
+        }))
+        notes = assessment_notes(replace(self.packet, mutators=(self.packet.mutators[0],)))
+        self.assertIn("[Add]: legacy reason", notes)
+        self.assertNotIn("[Mutate]", notes)
 
     def test_all_skipped_and_all_retained_are_valid(self) -> None:
         rejected = parse_assessment(json.dumps(self.report(generate_a=False)), self.packet)
@@ -97,7 +134,7 @@ class MutatorAssessmentTests(unittest.TestCase):
 
     def test_fenced_json_is_accepted_but_trailing_text_is_not(self) -> None:
         text = json.dumps(self.report())
-        self.assertEqual(len(parse_assessment(f"```json\n{text}\n```", self.packet).fields), 2)
+        self.assertEqual(len(parse_assessment(f"```json\n{text}\n```", self.packet).fields), 3)
         with self.assertRaises(ValueError):
             parse_assessment(text + " All done", self.packet)
 
@@ -107,8 +144,11 @@ class MutatorAssessmentTests(unittest.TestCase):
         self.assertIn("numeric random/variance/edge cases", prompt)
         self.assertIn("candidate id exactly once", prompt)
         self.assertIn("ONE brief", prompt)
-        self.assertIn("0|a|Add,Mutate", prompt)
-        self.assertIn("1|b|Mutate", prompt)
+        self.assertIn("0|a|Add", prompt)
+        self.assertIn("1|a|Mutate", prompt)
+        self.assertIn("Do not require a gap in ordinary random coverage", prompt)
+        self.assertIn("child-value Mutate does not replace Add", prompt)
+        self.assertIn("2|b|Mutate", prompt)
         self.assertNotIn("budget_seconds", prompt)
 
 

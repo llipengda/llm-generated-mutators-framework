@@ -232,9 +232,10 @@ class CompilerCaseMatrixTests(unittest.TestCase):
             if index != self.case_index:
                 continue
             with self.subTest(case=index):
-                bits = schema(f"FlagBits{index}", low=Bit[split](),
-                              high=Bit[width - split](fixed(0)))
-                packed = Flags(storage, endian="little" if index % 2 else "big")(bits)
+                bits = schema(f"FlagBits{index}", high=Bit[width - split](fixed(0)),
+                              low=Bit[split]())
+                endian = "little" if index % 2 else "big"
+                packed = Flags(storage, endian=endian)(bits)
                 prefix = Int8()
                 model = schema(f"FlagPacket{index}", prefix=prefix, flags=packed,
                                body=Optional[Blob[2]](when=(prefix & 1) != 0))
@@ -244,10 +245,11 @@ class CompilerCaseMatrixTests(unittest.TestCase):
                 assert flags is not None
                 self.assertEqual(flags.get("size"), str(width))
                 children = flags.findall("Flag")
+                positions = [str(split), "0"] if endian == "little" else ["0", str(width - split)]
                 self.assertEqual([child.get("position") for child in children],
-                                 ["0", str(split)])
+                                 positions)
                 self.assertEqual([child.get("size") for child in children],
-                                 [str(split), str(width - split)])
+                                 [str(width - split), str(split)])
 
     def _check_10_invalid_wire_models(self) -> None:
         cases = [

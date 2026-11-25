@@ -1,65 +1,79 @@
-"""Prompt loading and the contract between templates and their callers."""
+"""Prompt composition and protocol generation contracts."""
 
-import ast
-import os
+import json
 from pathlib import Path
-import tempfile
 import unittest
-from unittest.mock import patch
 
-from core.prompts import PROMPT_ROOT, load_prompt, render_prompt
+from prompts import datamodel, join_prompt_sections, mutators
+from prompts.common import scoped_task
 
 
 class PromptTests(unittest.TestCase):
-    def test_substitution_preserves_code_and_does_not_expand_inserted_values(self):
-        with patch("core.prompts.load_prompt", return_value='{"code": "{ x; }", "text": "{{text}}"}'):
-            self.assertEqual(
-                render_prompt("example.txt", text="中文 {{other}}", other="unwanted"),
-                '{"code": "{ x; }", "text": "中文 {{other}}"}',
-            )
+    def test_run_requirements_are_background_and_do_not_override_task_scope(self):
+        task = 'Return packet types only.'
+        self.assertEqual(scoped_task(task=task), task)
+        prompt = scoped_task(task=task, run_requirements='Generate a DataModel and mutators.',
+                             step_requirements='Include extension packet types.')
+        self.assertLess(prompt.index('background context only'), prompt.index('Current task:'))
+        self.assertIn('Current task:\n' + task, prompt)
+        self.assertIn('Additional requirements scoped to the current task:\nInclude extension packet types.', prompt)
+        self.assertIn('do not perform later pipeline stages', prompt)
+        self.assertNotIn('User requirements for this step', prompt)
 
-    def test_missing_parameter_identifies_template_and_name(self):
-        with patch("core.prompts.load_prompt", return_value="{{required}}"):
-            with self.assertRaisesRegex(ValueError, "example.txt: required"):
-                render_prompt("example.txt")
+    def mutator_prompt(self, *, reasons: str = "", tasks: str = "") -> str:
+        return mutators.implementation(
+            protocol_lower="demo",
+            packet_packet_type="Packet",
+            packet_semantic_file=Path("Packet.semantic.cs"),
+            packet_generated_file=Path("Packet.g.cs"),
+            assessment_guidance=reasons,
+            semantic_tasks_packet=tasks,
+        )
 
-    def test_loading_is_independent_of_working_directory(self):
-        expected = load_prompt("system/peach.txt")
-        previous = Path.cwd()
-        try:
-            with tempfile.TemporaryDirectory() as directory:
-                os.chdir(directory)
-                self.assertEqual(load_prompt("system/peach.txt"), expected)
-        finally:
-            os.chdir(previous)
+    def test_section_join_skips_empty_values_and_preserves_code_indentation(self):
+        self.assertEqual(
+            join_prompt_sections("\nFirst\n\n", "", " \n", "Example:\n    { x; }\n"),
+            "First\n\nExample:\n    { x; }",
+        )
+        self.assertEqual(join_prompt_sections(), "")
 
-    def test_path_cannot_escape_prompt_directory(self):
-        with self.assertRaises(ValueError):
-            load_prompt("../README.md")
+    def test_dynamic_content_is_inserted_verbatim(self):
+        tasks = 'void Example() { var text = "{{unexpanded}}"; }'
+        prompt = self.mutator_prompt(reasons="中文 {{other}}", tasks=tasks)
+        self.assertIn("中文 {{other}}", prompt)
+        self.assertIn(tasks, prompt)
+        self.assertIn("Packet.semantic.cs", prompt)
 
-    def test_all_templates_are_used_and_callers_supply_their_parameters(self):
-        root = PROMPT_ROOT.parent
-        referenced: set[str] = set()
-        for folder in ("core", "pipeline"):
-            for source in (root / folder).rglob("*.py"):
-                for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
-                    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
-                        continue
-                    if node.func.id not in {"render_prompt", "load_prompt"} or not node.args:
-                        continue
-                    name = node.args[0]
-                    if not isinstance(name, ast.Constant) or not isinstance(name.value, str):
-                        continue
-                    referenced.add(name.value)
-                    with self.subTest(source=source, template=name.value):
-                        if node.func.id == "render_prompt":
-                            values = {keyword.arg: "test" for keyword in node.keywords if keyword.arg}
-                            render_prompt(name.value, **values)
-                        else:
-                            load_prompt(name.value)
-        available = {
-            str(path.relative_to(PROMPT_ROOT))
-            for path in PROMPT_ROOT.rglob("*")
-            if path.suffix in {".txt", ".json"}
-        }
-        self.assertEqual(referenced, available)
+    def test_optional_assessment_has_no_empty_paragraphs(self):
+        without = self.mutator_prompt()
+        self.assertNotIn("Accepted operation-specific reasons", without)
+        self.assertNotIn("\n\n\n", without)
+        with_reasons = self.mutator_prompt(reasons="Keep the identifier dependency.")
+        self.assertEqual(with_reasons.count("Accepted operation-specific reasons"), 1)
+        self.assertNotIn("\n\n\n", with_reasons)
+
+    def test_repair_inherits_generation_rules_once(self):
+        prompt = join_prompt_sections(
+            self.mutator_prompt(),
+            mutators.validation_repair(packet_semantic_file="Packet.semantic.cs", evidence="[N] Demo"),
+        )
+        self.assertEqual(prompt.count("Generate multiple distinct legal candidate values"), 1)
+        self.assertEqual(prompt.count("related fields in the same runtime packet"), 1)
+        self.assertIn("[N] Demo", prompt)
+        self.assertIn("checks compilation.\n\nRepair every", prompt)
+
+    def test_shared_datamodel_rules_and_json_examples_survive_composition(self):
+        prompt = datamodel.family_generation(
+            protocol_name="demo", manifest_json='{"packet_groups": []}',
+            group_json='{"id": "packet"}', custom_element_context="", family_path="family_packet.py",
+        )
+        self.assertEqual(prompt.count(datamodel.DSL_MODEL_RULES), 1)
+        self.assertEqual(prompt.count(datamodel.DSL_SOURCE_STYLE), 1)
+        self.assertNotIn("\n\n\n", prompt)
+        assessment = mutators.assessment(
+            plan_protocol="demo", packet_packet_type="Packet", plan_dsl_dir="dsl",
+            packet_path_prefix="Root.packet.", candidates="0|value|Mutate",
+        )
+        example = assessment.split("Return ONLY compact JSON: ", 1)[1].splitlines()[0]
+        self.assertEqual(json.loads(example)["decisions"][0], [0, True, "brief reason"])
+        self.assertEqual(assessment.count(mutators.SEMANTIC_VALUE_CRITERION), 1)

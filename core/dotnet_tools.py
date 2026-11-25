@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from core.prompts import render_prompt
+from prompts import tools as tools_prompts
 from core.peach_sdk import compile_csharp, peach_sdk_dir
 
 # Load the .NET runtime before importing the CLR reflection surface.
@@ -192,7 +192,7 @@ tool: Any = getattr(_langchain_tools, "tool")
 _search_lock = threading.Lock()
 
 
-@tool("Search_Class", description=render_prompt("tools/Search_Class.txt"))
+@tool("Search_Class", description=tools_prompts.search_class())
 def search_class(query: str) -> ToolResult[ClassSearchData]:
     with _search_lock:
         content = inspector.fuzzy_search(query)
@@ -204,7 +204,7 @@ def search_class(query: str) -> ToolResult[ClassSearchData]:
     return response
 
 
-@tool("Build_DotNet_DLL", description=render_prompt("tools/Build_DotNet_DLL.txt"))
+@tool("Build_DotNet_DLL", description=tools_prompts.build_dotnet_dll())
 def build_dotnet_dll(
     source_file_or_dir: str,
     output_dll: str,

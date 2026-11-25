@@ -1,7 +1,7 @@
 import os
 from typing import override
 
-from core.prompts import render_prompt
+from prompts import system as system_prompts
 from core.agent import AgentConfig, build_agent_graph
 from core.config import get_language
 from pipeline.base import BasePipeline
@@ -61,7 +61,7 @@ class PeachPipeline(
             language=get_language(),
             temperature=env_float("LLM_PEACH_TEMPERATURE", env_float("LLM_TEMPERATURE", 0.7)),
             model=peach_model,
-            system_prompt=render_prompt("system/peach.txt"),
+            system_prompt=system_prompts.peach(),
         )
         self.agent_graph = build_agent_graph(
             retriever=self.retriever, config=self.agent_config
@@ -70,13 +70,13 @@ class PeachPipeline(
             language=get_language(),
             temperature=0.0,
             model=os.environ.get("LLM_DIAGNOSER_MODEL") or peach_model,
-            system_prompt=render_prompt("system/datamodel_diagnosis.txt"),
+            system_prompt=system_prompts.datamodel_diagnosis(),
         )
         self.datamodel_autofix_agent_config = AgentConfig(
             language=get_language(),
             temperature=self.agent_config.temperature,
             model=peach_model,
-            system_prompt=render_prompt("system/datamodel_repair.txt"),
+            system_prompt=system_prompts.datamodel_repair(),
         )
 
     @override

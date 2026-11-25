@@ -1,6 +1,7 @@
 import click
 from core.config import build_config_from_args, load_env
 from core.log import log_session
+from core.run_lock import RunLock, ROOT
 from core.language import normalize_language
 
 @click.command()
@@ -15,7 +16,10 @@ def main(
     rfc_paths: list[str],
     language: str,
 ):
-    with log_session(protocol):
+    with RunLock(), log_session(protocol):
+        marker = (ROOT / "logs" / protocol.lower() / "chat_run_id").resolve()
+        if marker.is_relative_to((ROOT / "logs").resolve()):
+            marker.unlink(missing_ok=True)
         load_env()
         build_config_from_args(
             protocol,

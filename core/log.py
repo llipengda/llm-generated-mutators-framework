@@ -20,6 +20,7 @@ from uuid import UUID, uuid4
 
 from langchain_core.callbacks import BaseCallbackHandler
 from rich.console import Console
+from core.interaction import get_interaction
 
 
 console = Console()
@@ -114,6 +115,14 @@ class PipelineLogger(BaseCallbackHandler):
         with self._lock:
             with self.path.open("a", encoding="utf-8") as stream:
                 stream.write(line + "\n")
+        if payload.get("event") in {"tool_start", "tool_end", "tool_error"}:
+            if (port := get_interaction()) is not None:
+                duration = payload.get("duration_ms")
+                port.emit("tool", {
+                    "text": f"{payload.get('event')}: {payload.get('tool', 'unknown')}",
+                    "task": task.task_name if task else None,
+                    "duration_ms": duration if isinstance(duration, (int, float)) else None,
+                })
 
     def on_tool_start(
         self,

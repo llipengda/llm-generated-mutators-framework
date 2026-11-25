@@ -1,6 +1,6 @@
 """Shared language requirements for model reasoning and generated prose."""
 
-from core.prompts import render_prompt
+from prompts import language as language_prompts
 
 
 
@@ -16,5 +16,5 @@ def language_instructions(language: str) -> str:
     if language.casefold().replace("_", "-") in {
         "zh", "zh-cn", "zh-hans", "chinese", "中文", "简体中文", "简体中文（中国）",
     }:
-        return render_prompt("language/zh_cn.txt")
-    return render_prompt("language/default.txt", language=language)
+        return language_prompts.zh_cn()
+    return language_prompts.default(language=language)

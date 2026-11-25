@@ -12,7 +12,7 @@ from core.peach_sdk import (
     ensure_mutator_sdk,
     peach_sdk_dir,
 )
-from core.prompts import load_prompt
+from prompts import discovery, mutators
 
 
 class PeachSdkTests(unittest.TestCase):
@@ -27,12 +27,20 @@ class PeachSdkTests(unittest.TestCase):
 
     def test_language_guidance_matches_net8_compiler(self) -> None:
         self.assertEqual(csharp_language_version(), "12.0")
-        for template in (
-            "discovery/custom_scalar_generation.txt",
-            "mutators/implementation.txt",
-        ):
-            with self.subTest(template=template):
-                prompt = load_prompt(template)
+        prompts = (
+            discovery.custom_scalar_generation(
+                report_path="report.json", names=["DemoScalar"],
+                custom_contracts_json="[]", custom_prefix="Demo",
+                protocol_upper="DEMO", source_dir="DataElements", dll_path="demo.dll",
+            ),
+            mutators.implementation(
+                protocol_lower="demo", packet_packet_type="Packet",
+                packet_semantic_file="Packet.semantic.cs", packet_generated_file="Packet.g.cs",
+                assessment_guidance="", semantic_tasks_packet="",
+            ),
+        )
+        for prompt in prompts:
+            with self.subTest(prompt=prompt[:80]):
                 self.assertIn(f"C# {csharp_language_version()}", prompt)
                 self.assertIn(".NET 8", prompt)
 

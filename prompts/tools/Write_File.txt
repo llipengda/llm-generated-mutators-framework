@@ -1,1 +1,0 @@
-Write a file to a path allowed for the current pipeline step.

@@ -32,9 +32,9 @@ class NativeSetupTests(unittest.TestCase):
             path.write_text("<Project />", encoding="utf-8")
         for script in ("setup.sh", "peach_gen.sh"):
             shutil.copy2(ROOT / script, self.root / script)
-        docs = self.root / "docs"
-        docs.mkdir()
-        (docs / "llm-peach-sdk.md").write_text("SDK reference", encoding="utf-8")
+        references = self.root / "agent-reference"
+        references.mkdir(parents=True)
+        (references / "llm-peach-sdk.md").write_text("SDK reference", encoding="utf-8")
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.log = self.root / "commands.jsonl"

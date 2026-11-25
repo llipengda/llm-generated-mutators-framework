@@ -3,6 +3,8 @@ import logging
 import threading
 from typing import Callable
 
+from core.interaction import get_interaction
+
 from core.state import (
     PipelineState,
     pipeline_state_path,
@@ -26,10 +28,13 @@ from langchain_core.retrievers import BaseRetriever
 from core.agent_types import AgentGraph, AgentResponse
 from core.usage_tracking import ReasoningContentLogger, TokenUsageTracker
 from core.log import get_pipeline_logger, task_scope
+from prompts import join_prompt_sections
+from prompts.common import scoped_task
 
 logger = logging.getLogger(__name__)
 
 class BasePipeline:
+    run_instructions: str = ""
     protocol_lower: str
     protocol_upper: str
     protocol_name: str
@@ -99,7 +104,7 @@ class BasePipeline:
         self.tool_usage_logger = get_pipeline_logger(self.protocol_lower)
 
 
-    def __call__(self):
+    def __call__(self) -> None:
         i = self.state.get("current_step_index", 0)
         steps = self.steps()
         if i >= len(steps):
@@ -112,12 +117,23 @@ class BasePipeline:
             if selected is None:
                 return
             i = selected
+            if get_interaction() is not None:
+                self.invalidate_from_step(i)
             self.state["current_step_index"] = i
             self.save_state()
         if i > 0:
             UI.warning_rule(f"Resuming from step {i + 1}: {steps[i][0]}")
         while i < len(steps):
+            boundary_prompt = ''
+            port = get_interaction()
+            if port is not None:
+                target, boundary_prompt = port.boundary(i)
+                if target < i:
+                    self.invalidate_from_step(target)
+                i = target
             step_title, step_fn = steps[i]
+            if port is not None:
+                port.emit('step_start', {'index': i, 'title': step_title})
             action, extra_prompt = ask_before_step(step_title, has_previous=i > 0)
 
             if action == "exit":
@@ -128,11 +144,17 @@ class BasePipeline:
                     UI.warn("This is the first step; there is no previous step to retry.")
                 else:
                     UI.warning_rule(f"Going back to previous step: {steps[i-1][0]}")
+                    if port is not None:
+                        port.emit('step_skip', {'index': i})
                     i -= 1
+                    if port is not None:
+                        self.invalidate_from_step(i)
                     self.state["current_step_index"] = i
                     self.save_state()
                 continue
             if action == "skip":
+                if port is not None:
+                    port.emit('step_skip', {'index': i})
                 UI.warning_rule(f"Skipping: {step_title}")
                 i += 1
                 self.state["current_step_index"] = i
@@ -142,10 +164,23 @@ class BasePipeline:
             self.state["current_step_index"] = i
             self.save_state()
             self._extra_prompt = extra_prompt
+            self._web_step_prompt = boundary_prompt
+            if port is not None:
+                target, latest_prompt = port.boundary(i)
+                if target < i:
+                    self.invalidate_from_step(target)
+                    i = target
+                    continue
+                self._web_step_prompt = latest_prompt or boundary_prompt
             logger.info("Starting %s", step_title, extra={"event": "step_start"})
             try:
                 step_fn()
-            except BaseException:
+            except BaseException as error:
+                if port is not None:
+                    try:
+                        port.emit('step_error', {'index': i, 'error': str(error)})
+                    except BaseException:
+                        pass
                 logger.exception("Failed %s", step_title, extra={"event": "step_error"})
                 raise
             logger.info("Completed %s", step_title, extra={"event": "step_end"})
@@ -155,7 +190,15 @@ class BasePipeline:
             # never repeated after a restart.
             self.state["current_step_index"] = i
             self.save_state()
+            if port is not None:
+                port.emit('step_end', {'index': i - 1, 'packet_types': list(self.state.get('packet_types', []))})
 
+        if (port := get_interaction()) is not None:
+            # Consume requirements received during the final step before finishing.
+            target, _ = port.boundary(i)
+            if target < i:
+                self.invalidate_from_step(target)
+                return self()
         UI.panel(
             f"Generation pipeline execution for {self.protocol_name} completed successfully.",
             style="bold green",
@@ -173,9 +216,18 @@ class BasePipeline:
         agent_graph: AgentGraph | None = None,
     ) -> AgentResponse:
         with task_scope(step_title, reuse=True) as task:
+            if (port := get_interaction()) is not None:
+                port.check_cancelled()
+                port.emit('agent_start', {'title': step_title})
+            step_requirements = getattr(self, '_web_step_prompt', '')
+            if port is not None:
+                step_requirements = join_prompt_sections(step_requirements, port.agent_instructions())
+            prompt_text = scoped_task(task=prompt_text,
+                                      run_requirements=getattr(self, 'run_instructions', ''),
+                                      step_requirements=step_requirements)
             extra = getattr(self, "_extra_prompt", None)
             if extra:
-                prompt_text = prompt_text + "\n\n" + extra
+                prompt_text = join_prompt_sections(prompt_text, extra)
                 UI.dim(f"  Appended extra prompt: {extra}")
                 self._extra_prompt = None
 
@@ -185,6 +237,7 @@ class BasePipeline:
             print_reasoning = os.environ.get("LLM_PRINT_REASONING", "").lower() in {
                 "1", "true", "yes", "on"
             } or bool(os.environ.get("LLM_REASONING_FORMAT", "").strip())
+            print_reasoning = get_interaction() is None and print_reasoning
             # Reasoning is always retained in the structured log when the model
             # provides it; terminal output remains opt-in.
             callbacks.append(
@@ -293,6 +346,14 @@ class BasePipeline:
                 return True
 
             UI.error(f"{step_title} still failing after manual-hint fix.")
+
+    def invalidate_from_step(self, index: int) -> None:
+        """Invalidate durable substeps before a user-requested replay."""
+        self.state['current_step_index'] = index
+        if index <= 1:
+            self.state['completed_checkpoints'] = []
+            self.resumed_from_saved_state = False
+        self.save_state()
 
     def save_state(self):
         save_pipeline_state(self.state, self.protocol_lower)
