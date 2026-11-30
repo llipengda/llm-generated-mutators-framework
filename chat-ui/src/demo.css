@@ -8,7 +8,10 @@ body { background: #eef1f6; height: 100dvh; }
 .pc-demo-toolbar button:disabled { cursor: default; opacity: .45; }
 .pc-demo-toolbar button:focus-visible { outline: 2px solid #315fba; outline-offset: 2px; }
 .pc-demo-chat { min-width: 0; min-height: 0; }
+.pc-demo-preview { display: grid; gap: 8px; margin-top: 16px; color: #253551; font: 14px system-ui, sans-serif; }
+.pc-demo-preview textarea { width: 100%; min-height: 180px; max-height: 55vh; box-sizing: border-box; resize: vertical; padding: 12px; border: 1px solid #c9d5e8; border-radius: 5px; background: #fff; font: 13px/1.5 monospace; }
 @media (max-width: 640px) {
   .pc-demo-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .pc-demo-toolbar { padding: 12px; }
+  .pc-demo-preview textarea { min-height: 72px; max-height: 24vh; }
 }

@@ -1,6 +1,7 @@
 """Deterministic process/validation fixture; never used by the production CLI."""
 from pathlib import Path
 import json
+import shutil
 import sys
 import time
 
@@ -20,11 +21,17 @@ def main():
     protocol = run['protocol']
     output = ROOT / 'llm/peach' / protocol
     output.mkdir(parents=True, exist_ok=True)
+    source = run.get('source_run')
+    checkpoint = None
+    if source:
+        archive = store.root / 'runs' / source / 'archive'
+        checkpoint = json.loads((archive / 'pipeline_state.json').read_text())
+        shutil.copytree(archive / 'output', output, dirs_exist_ok=True)
     class FixturePipeline(BasePipeline):
         def __init__(self):
             self.protocol_name = self.protocol_lower = protocol
-            self.state = dict(packet_types=['CONNECT'], data_type_analysis={}, token_usage_total=new_usage_bucket(), token_usage_by_step={}, current_step_index=0)
-            self.resumed_from_saved_state = False
+            self.state = checkpoint or dict(packet_types=['CONNECT'], data_type_analysis={}, token_usage_total=new_usage_bucket(), token_usage_by_step={}, current_step_index=0)
+            self.resumed_from_saved_state = checkpoint is not None
         def steps(self):
             return [(f'Step {i+1}: fixture', lambda i=i: self.execute(i)) for i in range(6)]
         def execute(self, index):
@@ -32,6 +39,7 @@ def main():
             UI.dim(f'packet worker {index}')
             if index == 5:
                 (output / f'{protocol.upper()}.dll').write_bytes(b'fixture compiled protocol')
+            if index == 1:
                 (output / 'datamodel.xml').write_text('<Peach/>')
             if index == 2:
                 UI.run_with_live_output([sys.executable, '-c', 'print("[PASS] 001/001 tests passed.")'])

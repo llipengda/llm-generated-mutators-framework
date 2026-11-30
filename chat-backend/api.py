@@ -1,25 +1,25 @@
 # pyright: reportUnusedFunction=false
-"""HTTP transport. Bind locally, or use an authenticated same-origin proxy."""
+"""HTTP transport for the TestSec Web module."""
 from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-from dataclasses import asdict
 import fcntl
-import hmac
 import json
 import os
 from pathlib import Path
 import shutil
-from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from core.config import load_env
 from core.run_lock import ROOT
-from chat_backend.agent import AgentQueue, Responder, public
-from chat_backend.models import InputResponse, SessionCreate, UserMessage
+from chat_backend import wire
+from chat_backend.agent import AgentQueue, Responder
+from chat_backend.models import ModelConfig, ModelInfo, UserMessage
 from chat_backend.service import Conflict, Sessions
 from chat_backend.store import Store, array
 from chat_backend.uploads import Limits, upload
@@ -72,93 +72,65 @@ def create_app(data_root: Path | None = None, *, responder: Responder | None = N
     async def oversized(request: Request, error: UploadBodyTooLarge):
         return JSONResponse(status_code=413, content={'detail': str(error)})
 
-    def principal(request: Request) -> str:
-        token = os.environ.get('PEACH_CHAT_PROXY_TOKEN')
-        if token:
-            if not hmac.compare_digest(request.headers.get('x-peach-proxy-token', '').encode(), token.encode()):
-                raise HTTPException(401, 'Trusted proxy authentication required')
-            owner = request.headers.get('x-peach-user', '').strip()
-            if not owner or len(owner) > 256:
-                raise HTTPException(401, 'Trusted proxy user identity required')
-            return owner
-        # Loopback only. No trusting arbitrary identity headers in local mode.
-        if not request.client or request.client.host not in {'127.0.0.1', '::1', 'testclient'}:
-            raise HTTPException(403, 'Local mode accepts loopback clients only')
-        host = urlsplit('//' + request.headers.get('host', '')).hostname
-        if host not in {'127.0.0.1', 'localhost', '::1', 'testserver'}:
-            raise HTTPException(403, 'Untrusted local Host header')
-        origin = request.headers.get('origin')
-        if origin and urlsplit(origin).netloc != request.headers.get('host'):
-            raise HTTPException(403, 'Use a same-origin proxy')
-        return 'local'
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, error: RequestValidationError):
+        if getattr(request.scope.get('route'), 'name', None) == 'save_model':
+            # Request validation can include raw inputs or unknown field names.
+            return JSONResponse(status_code=422, content={'detail': 'Invalid model configuration'})
+        return await request_validation_exception_handler(request, error)
 
-    def owned(session_id: str, owner: str = Depends(principal)) -> str:
-        session = store.get('session', session_id)
-        if session['owner'] != owner:
-            raise HTTPException(404, 'Session not found')
+    def existing(session_id: str) -> str:
+        store.get('session', session_id)
         return session_id
 
-    prefix = '/api/peach'
+    prefix = '/api'
 
-    @app.post(prefix + '/sessions', status_code=201)
-    def create_session(body: SessionCreate, owner: str = Depends(principal)):
-        from core.language import normalize_language
-        return public(service.create(owner, normalize_language(body.language)))
+    @app.get(prefix + '/model')
+    def get_model() -> ModelInfo | None:
+        return service.models.get()
 
-    @app.get(prefix + '/sessions/{session_id}')
-    def get_session(session: str = Depends(owned)):
-        return {**public(service.snapshot(session)), 'limits': asdict(limits)}
+    @app.put(prefix + '/model')
+    def save_model(body: ModelConfig | None = None) -> ModelInfo | None:
+        return service.models.save(body)
 
-    @app.get(prefix + '/sessions/{session_id}/messages')
-    def messages(session: str = Depends(owned), offset: int = 0, limit: int = 100):
-        if offset < 0 or not 1 <= limit <= 250:
-            raise HTTPException(400, 'Invalid pagination')
-        items = store.list('message', session)
-        return {'items': [public(m) for m in items[offset:offset+limit]],
-                'next_offset': offset + limit if offset + limit < len(items) else None}
+    @app.put(prefix + '/sessions/{session_id}')
+    def open_session(session_id: str):
+        service.open(session_id)
+        return wire.snapshot(store, session_id)
 
     @app.post(prefix + '/sessions/{session_id}/messages', status_code=202)
-    def message(body: UserMessage, session: str = Depends(owned)):
+    def message(body: UserMessage, session: str = Depends(existing)):
         result = service.submit_message(session, body)
         queue.enqueue(session)
-        return public(result)
+        return {'id': result['id']}
 
     @app.post(prefix + '/sessions/{session_id}/attachments', status_code=201)
-    async def attachment(session: str = Depends(owned), kind: str = Form(), file: UploadFile = File()):
+    async def attachment(session: str = Depends(existing), kind: str = Form(), file: UploadFile = File()):
         result = await upload(store, session, kind, file, limits)
-        return public(result)
+        return wire.attachment(result)
 
     @app.delete(prefix + '/sessions/{session_id}/attachments/{attachment_id}', status_code=204)
-    def delete_attachment(attachment_id: str, session: str = Depends(owned)):
+    def delete_attachment(attachment_id: str, session: str = Depends(existing)):
         with service.mutex, store.transaction() as db:
             record = store.get('attachment', attachment_id, db)
             if record['session_id'] != session:
                 raise HTTPException(404, 'Attachment not found')
             if any(attachment_id in array(r['attachment_ids']) for r in store.list('run', session, db)):
                 raise Conflict('Attachment is referenced by a run')
-            if any(attachment_id in array(m.get('attachment_ids', [])) for m in store.list('message', session, db)):
-                raise Conflict('Attachment is referenced by a message')
             db.execute('DELETE FROM documents WHERE kind=? AND id=?', ('attachment', attachment_id))
             store.event(session, 'attachment_deleted', {'id': attachment_id}, db)
         shutil.rmtree(str(record['directory']))
 
-    @app.post(prefix + '/sessions/{session_id}/responses')
-    def response(body: InputResponse, session: str = Depends(owned)):
-        return public(service.respond(session, body))
+        return Response(status_code=204)
 
-    @app.post(prefix + '/sessions/{session_id}/stop')
-    def stop(session: str = Depends(owned)):
-        return public(service.stop(session))
+    @app.post(prefix + '/sessions/{session_id}/stop', status_code=204)
+    def stop(session: str = Depends(existing)):
+        service.stop(session)
+        return Response(status_code=204)
 
-    @app.get(prefix + '/sessions/{session_id}/artifacts')
-    def artifacts(session: str = Depends(owned)):
-        return [public(a) for a in service.download_artifacts(session)]
-
-    @app.get(prefix + '/sessions/{session_id}/artifacts/{artifact_id}')
-    def artifact(artifact_id: str, session: str = Depends(owned)):
-        record = store.get('artifact', artifact_id)
-        if record['session_id'] != session or record.get('kind') != 'bundle':
-            raise HTTPException(404, 'Artifact not found')
+    @app.get(prefix + '/sessions/{session_id}/artifact')
+    def artifact(session: str = Depends(existing)):
+        record = service.latest_bundle(session)
         path = Path(str(record['path']))
         archive = store.root / 'runs' / str(record['run_id']) / 'archive'
         if path.is_symlink() or not path.resolve().is_relative_to(archive.resolve()) or not path.is_file():
@@ -166,7 +138,7 @@ def create_app(data_root: Path | None = None, *, responder: Responder | None = N
         return FileResponse(path, filename=Path(str(record['name'])).name, media_type='application/zip')
 
     @app.get(prefix + '/sessions/{session_id}/events')
-    async def events(request: Request, session: str = Depends(owned), after: int = 0):
+    async def events(request: Request, session: str = Depends(existing), after: int = 0):
         try:
             cursor = max(after, int(request.headers.get('last-event-id', '0')))
         except ValueError:
@@ -181,7 +153,9 @@ def create_app(data_root: Path | None = None, *, responder: Responder | None = N
                 batch = await asyncio.to_thread(store.events, session, cursor)
                 for event in batch:
                     cursor = int(str(event['event_id']))
-                    yield f'id: {cursor}\ndata: {json.dumps(public(event), ensure_ascii=False)}\n\n'
+                    payload = wire.event(event)
+                    if payload is not None:
+                        yield f'id: {cursor}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n'
                 if batch:
                     idle = 0
                     continue

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -15,11 +16,14 @@ import time
 import zipfile
 from typing import cast
 
+from core.chat_endpoint import ChatEndpoint
 from core.interaction import JSON
 from core.run_lock import ROOT, RunLock
+from chat_backend.datamodel import clear_datamodel, latest_datamodel
+from chat_backend.model_profiles import GlobalModel
 from chat_backend.models import ACTIVE, InputResponse, StartRun, StepRequirement, UserMessage
 from chat_backend.questions import validate_answer
-from chat_backend.store import document, objects, json_value, Record, Store, now, uid
+from chat_backend.store import document, objects, json_value, Record, Store, now, strings, uid
 from chat_backend.workflow import CHECKPOINTS
 
 
@@ -30,6 +34,8 @@ class Conflict(ValueError):
 class Sessions:
     def __init__(self, store: Store, repo: Path = ROOT, worker_module: str = 'chat_backend.worker') -> None:
         self.store, self.repo, self.worker_module = store, repo.resolve(), worker_module
+        self.models = GlobalModel(store.root)
+        self.run_endpoints: dict[str, ChatEndpoint] = {}
         self.processes: dict[str, subprocess.Popen[bytes]] = {}
         self.threads: list[threading.Thread] = []
         self.mutex = threading.RLock()
@@ -76,12 +82,14 @@ class Sessions:
                     lock.close()
                 break
 
-    def create(self, owner: str, language: str) -> Record:
-        identifier = uid()
-        record: Record = document(id=identifier, session_id=identifier, owner=owner, language=language, created_at=now())
+    def open(self, session: str) -> None:
+        if not re.fullmatch(r'[a-zA-Z0-9_-]{1,128}', session):
+            raise ValueError('Invalid session ID')
         with self.store.transaction() as db:
-            self.store.save('session', record, db)
-        return record
+            try:
+                self.store.get('session', session, db)
+            except KeyError:
+                self.store.put('session', document(id=session, session_id=session, language='zh-CN', created_at=now()), db)
 
     def snapshot(self, session: str) -> Record:
         with self.store.transaction() as db:
@@ -93,24 +101,13 @@ class Sessions:
                     'requests': cast(list[JSON], [r for r in self.store.list('request', session, db) if r['status'] == 'pending'])}
 
     def submit_message(self, session: str, message: UserMessage) -> Record:
-        with self.store.transaction() as db:
-            for previous in self.store.list('message', session, db):
-                if previous.get('client_message_id') == message.client_message_id:
-                    if (previous['text'] != message.text or previous.get('attachment_ids') != message.attachment_ids
-                            or previous.get('auto_continue', False) != message.auto_continue):
-                        raise Conflict('client_message_id was already used with different content')
-                    return previous
-            if not message.text.strip() and not message.attachment_ids:
-                raise ValueError('Message must contain text or attachments')
-            for identifier in message.attachment_ids:
-                attachment = self.store.get('attachment', identifier, db)
-                if attachment['session_id'] != session:
-                    raise KeyError('attachment not found')
-            record: Record = document(id=uid(), session_id=session, role='user', text=message.text,
-                                  attachment_ids=message.attachment_ids, client_message_id=message.client_message_id,
-                                  auto_continue=message.auto_continue, agent_status='queued', created_at=now())
-            self.store.save('message', record, db)
-        return record
+        if not message.text.strip():
+            raise ValueError('Message text is required')
+        return self.store.message(session, 'user', message.text, agent_status='queued')
+
+    def datamodel(self, session: str) -> Record | None:
+        with self.store.connect() as db:
+            return latest_datamodel(self.store, session, db)
 
     def active(self, session: str, db: sqlite3.Connection | None = None) -> Record:
         runs = [r for r in self.store.list('run', session, db) if r['status'] in ACTIVE]
@@ -140,11 +137,6 @@ class Sessions:
                 job.update(status='completed', value='continue')
                 self.store.put('dispatch', job, db)
                 self.store.save('run', run, db)
-            if answer.text.strip() and request.get('kind') == 'ask_mutator_failure_action' and answer.value == 'repair':
-                hints = cast(list[JSON], run.get('answer_hints', []))
-                hints.append(document(step=run.get('current_step'), text=answer.text, request_id=answer.request_id))
-                run['answer_hints'] = hints
-                self.store.save('run', run, db)
             request.update(status='answered', value=json_value(answer.value), text=answer.text, answered_at=now())
             self.store.save('request', request, db)
             if record_user_reply:
@@ -168,7 +160,7 @@ class Sessions:
             step = int(str(stage['step']))
             if stage['status'] == 'completed':
                 run['next_step'] = max(int(str(run.get('next_step', 0))), step + 1)
-            if stage['status'] == 'completed' and step in CHECKPOINTS and not run.get('auto_continue', False):
+            if stage['status'] == 'completed' and step in CHECKPOINTS:
                 request = document(id=uid(), session_id=run['session_id'], run_id=run['id'],
                                    kind='confirm_checkpoint', step=step, dispatch_id=dispatch_id,
                                    message_id=message_id, status='pending', title='确认后继续',
@@ -179,11 +171,6 @@ class Sessions:
                 run['status'] = 'waiting_input'
             else:
                 job['status'] = 'completed'
-                if stage['status'] == 'completed' and step in CHECKPOINTS:
-                    confirmed = list(cast(list[JSON], run.get('confirmed_steps', [])))
-                    if step not in confirmed:
-                        confirmed.append(step)
-                    run['confirmed_steps'] = confirmed
             run['activity'] = ''
             self.store.put('dispatch', job, db)
             self.store.save('run', run, db)
@@ -203,6 +190,8 @@ class Sessions:
     def stop(self, session: str) -> Record:
         with self.store.transaction() as db:
             run = self.active(session, db)
+            if run['status'] == 'stopping':
+                return run
             run['status'] = 'stopping'
             run['activity'] = '正在停止生成…'
             self.store.save('run', run, db)
@@ -220,7 +209,16 @@ class Sessions:
                     self.store.save('message', message, db)
         return run
 
-    def start(self, session: str, spec: StartRun) -> Record:
+    def resume(self, session: str, *, endpoint: ChatEndpoint | None = None) -> Record:
+        with self.mutex:
+            runs = self.store.list('run', session)
+            if not runs or runs[-1]['status'] not in {'stopped', 'interrupted'}:
+                raise Conflict('No stopped run is ready to resume')
+            last = runs[-1]
+            return self.start(session, StartRun(protocol=str(last['protocol']),
+                attachment_ids=strings(last['attachment_ids']), mode='resume'), endpoint=endpoint)
+
+    def start(self, session: str, spec: StartRun, *, endpoint: ChatEndpoint | None = None) -> Record:
         with self.mutex:
             if self.closed:
                 raise Conflict('Service is shutting down')
@@ -260,22 +258,16 @@ class Sessions:
                 directory = self.store.root / 'runs' / identifier
                 seeds = directory / 'seeds'
                 seeds.mkdir(parents=True)
-                seed_map: list[JSON] = []
-                for attachment in attachments:
-                    if attachment['kind'] == 'seed':
-                        for item in objects(attachment['seed_map']):
-                            target = f'{len(seed_map):05d}.raw'
-                            shutil.copyfile(Path(str(attachment['directory'])) / 'seeds' / str(item['file']), seeds / target)
-                            seed_map.append(document(file=target, original_name=item['original_name'], attachment_id=attachment['id']))
+                for index, attachment in enumerate(item for item in attachments if item['kind'] == 'seed'):
+                    shutil.copyfile(Path(str(attachment['path'])), seeds / f'{index:05d}.raw')
                 run: Record = document(id=identifier, session_id=session, protocol=spec.protocol, language=config['language'],
                                    status='starting', mode=spec.mode, start_step=spec.start_step, current_step=None,
-                                   fingerprint=fingerprint, attachment_ids=spec.attachment_ids, seed_map=seed_map,
+                                   fingerprint=fingerprint, attachment_ids=spec.attachment_ids,
                                    rfc_paths=[str(a['path']) for a in attachments if a['kind'] == 'spec'],
                                    seed_dir=str(seeds), instructions='\n\n'.join(filter(None, [str(source_run.get('instructions', '')) if source_run else '', spec.instructions])),
                                    requirements=source_run.get('requirements', []) if source_run else [],
-                                   answer_hints=source_run.get('answer_hints', []) if source_run else [],
                                    source_run=source_run['id'] if source_run else None, created_at=now(), next_step=0,
-                                   activity='正在准备生成任务…', confirmed_steps=[], packet_types=[], auto_continue=spec.auto_continue)
+                                   activity='正在准备生成任务…', confirmed_steps=[], packet_types=[])
                 if source_run:
                     cutoff = spec.start_step if spec.mode == 'rerun' else 6
                     run['confirmed_steps'] = [v for v in cast(list[JSON], source_run.get('confirmed_steps', [])) if isinstance(v, int) and v < int(cutoff or 0)]
@@ -283,18 +275,27 @@ class Sessions:
                     run['packet_types'] = json_value(checkpoint.get('packet_types', []))
                 with self.store.transaction() as db:
                     self.store.save('run', run, db)
+                    if spec.mode == 'fresh' or (spec.mode == 'rerun' and int(spec.start_step or 0) <= 2):
+                        clear_datamodel(self.store, session, db)
                     if source_run and spec.mode == 'rerun':
                         for message in self.store.list('message', session, db):
                             if message.get('step') is not None and message.get('run_id') == source_run['id'] and int(str(message['step'])) >= int(spec.start_step or 0):
                                 message['superseded'] = True
                                 self.store.save('message', message, db)
                 run_recorded = True
+                env = {**os.environ, 'PEACH_CHAT_PARENT_PID': str(os.getpid())}
+                env.pop('PEACH_CHAT_WORKER_ENDPOINT', None)
+                if endpoint is not None:
+                    self.run_endpoints[identifier] = endpoint
+                    env['PEACH_CHAT_WORKER_ENDPOINT'] = json.dumps({
+                        'model': endpoint.model, 'url': endpoint.url, 'api_key': endpoint.api_key.get_secret_value(),
+                    })
                 output = (directory / 'worker.log').open('wb')
                 try:
                     process = subprocess.Popen([sys.executable, '-m', self.worker_module, str(self.store.root), identifier],
                         cwd=self.repo, stdout=output, stderr=subprocess.STDOUT,
                         pass_fds=(lock.file.fileno(),), start_new_session=True,
-                        env={**os.environ, 'PEACH_CHAT_PARENT_PID': str(os.getpid())})
+                        env=env)
                 finally:
                     output.close()
                 self.processes[identifier] = process
@@ -304,6 +305,8 @@ class Sessions:
                 return run
             except BaseException:
                 lock.close()
+                if identifier is not None:
+                    self.run_endpoints.pop(identifier, None)
                 if identifier is not None and run_recorded:
                     with self.store.transaction() as db:
                         run = self.store.get('run', identifier, db)
@@ -338,6 +341,7 @@ class Sessions:
                 self.store.save('run', run, db)
         finally:
             self.processes.pop(identifier, None)
+            self.run_endpoints.pop(identifier, None)
             lock.close()
 
     def _archive(self, identifier: str, code: int, *, interrupted: bool = False) -> None:
@@ -369,17 +373,20 @@ class Sessions:
         worker_log = archive / 'worker.log'
         if (archive.parent / 'worker.log').exists():
             shutil.copyfile(archive.parent / 'worker.log', worker_log)
-        bundle = self._bundle_output(archive, protocol)
         with self.store.transaction() as db:
             current = self.store.get('run', identifier, db)
             status = 'interrupted' if interrupted else ('stopped' if current['status'] == 'stopping' else current.get('worker_outcome', 'failed') if code == 0 else 'failed')
+            bundle = self._bundle_output(archive, protocol) if status == 'completed' else None
             current.update(status=status, activity='', exit_code=code, finished_at=now(), next_step=run.get('next_step', 0), archived=True)
             for path in sorted(archive.rglob('*')):
                 if path.is_file() and not path.is_symlink():
                     item: Record = document(id=uid(), session_id=run['session_id'], run_id=identifier,
                                        name=str(path.relative_to(archive)), path=str(path), size=path.stat().st_size,
                                        status=status, kind='bundle' if path == bundle else 'evidence')
-                    self.store.save('artifact', item, db)
+                    if path == bundle:
+                        self.store.save('artifact', item, db)
+                    else:
+                        self.store.put('evidence', item, db)
             for request in self.store.list('request', str(run['session_id']), db):
                 if request['run_id'] == identifier and request['status'] == 'pending':
                     request['status'] = 'expired'
@@ -414,24 +421,11 @@ class Sessions:
             temporary.unlink(missing_ok=True)
         return bundle
 
-    def download_artifacts(self, session: str) -> list[Record]:
-        """Also make bundles available for previously archived conversations."""
-        with self.mutex:
-            artifacts = self.store.list('artifact', session)
-            bundled = {str(item['run_id']) for item in artifacts if item.get('kind') == 'bundle'}
-            for run in self.store.list('run', session):
-                if not run.get('archived') or str(run['id']) in bundled:
-                    continue
-                archive = self.store.root / 'runs' / str(run['id']) / 'archive'
-                bundle = self._bundle_output(archive, str(run['protocol']))
-                if bundle:
-                    item = document(id=uid(), session_id=session, run_id=run['id'], kind='bundle',
-                                    name=str(bundle.relative_to(archive)), path=str(bundle),
-                                    size=bundle.stat().st_size, status=run['status'])
-                    with self.store.transaction() as db:
-                        self.store.save('artifact', item, db)
-                    artifacts.append(item)
-            return [item for item in artifacts if item.get('kind') == 'bundle']
+    def latest_bundle(self, session: str) -> Record:
+        bundles = self.store.list('artifact', session)
+        if not bundles:
+            raise KeyError('No completed artifact')
+        return bundles[-1]
 
     @staticmethod
     def _copy_tree(source: Path, destination: Path) -> None:

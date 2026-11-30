@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 RunStatus = Literal['starting', 'running', 'waiting_input', 'stopping', 'completed', 'failed', 'stopped', 'interrupted']
 ACTIVE = {'starting', 'running', 'waiting_input', 'stopping'}
@@ -12,15 +12,19 @@ class Contract(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
 
-class SessionCreate(Contract):
-    language: str = 'zh-CN'
+class ModelConfig(Contract):
+    url: str = Field(min_length=1, max_length=2048)
+    model: str = Field(min_length=1, max_length=256)
+    api_key: SecretStr = Field(default_factory=lambda: SecretStr(''), max_length=4096)
+
+
+class ModelInfo(Contract):
+    url: str
+    model: str
 
 
 class UserMessage(Contract):
-    auto_continue: bool = False
-    text: str = Field(default='', max_length=20000)
-    attachment_ids: list[str] = Field(default_factory=list, max_length=10000)
-    client_message_id: str = Field(min_length=1, max_length=128)
+    text: str = Field(min_length=1, max_length=20000)
 
 
 class InputResponse(Contract):
@@ -30,7 +34,6 @@ class InputResponse(Contract):
 
 
 class StartRun(Contract):
-    auto_continue: bool = False
     protocol: str = Field(pattern=r'^[a-z][a-z0-9_]{0,63}$')
     attachment_ids: list[str]
     instructions: str = Field(default='', max_length=20000)

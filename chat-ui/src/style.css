@@ -21,7 +21,6 @@
 .peach-chat * { box-sizing: border-box; }
 .peach-chat button, .peach-chat textarea, .peach-chat input { font: inherit; }
 .pc-send-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; }
-.pc-auto-continue { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 12px; cursor: pointer; }
 .peach-chat button, .pc-file-button {
   cursor: pointer;
   border: 1px solid var(--pc-line);
@@ -63,8 +62,6 @@
 }
 .pc-user { background: #edf3ff; border-color: #d4e0f6; margin-left: 8%; }
 .pc-assistant { margin-right: 4%; }
-.pc-step { border-left: 3px solid var(--pc-accent); }
-.pc-superseded { opacity: .65; }
 .pc-message-meta { display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--pc-muted); margin-bottom: 5px; }
 .pc-text { white-space: pre-wrap; }
 .pc-suggestions { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 12px; padding-top: 8px; border-top: 1px solid #edf0f5; }
@@ -90,12 +87,6 @@
 .peach-chat details { margin-top: 10px; color: var(--pc-muted); font-size: 12px; }
 .peach-chat summary { cursor: pointer; }
 .peach-chat pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; background: #f1f4f9; padding: 10px; border-radius: 4px; }
-.pc-question { background: #f0f5ff; border: 1px solid #b8ccec; border-radius: 6px; padding: 12px; margin: 12px 0; }
-.pc-question strong { font-size: 14px; }
-.pc-question p { margin: 6px 0; }
-.pc-check { display: block; padding: 3px; }
-.pc-question textarea { margin: 10px 0; }
-.pc-question .pc-actions { margin-top: 10px; }
 .pc-composer {
   flex-shrink: 0;
   max-height: 65%;

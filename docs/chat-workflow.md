@@ -27,13 +27,15 @@ embedding credentials. A conversation query does not need the SDK to load.
 Read the specifications to identify packet types. Output: `packet_types` in the
 pipeline checkpoint. Changes to the packet inventory affect every later step.
 The chat agent summarizes the detected types, then waits for explicit user
-confirmation using the default Continue action before generating the DataModel.
+confirmation through a chat message before generating the DataModel. The Continue
+button sends the same message as typing “继续”.
 
 ## Step 2: DataModel planning and generation (index 1)
 
 Analyze DSL support and plan packet families together, then generate
 `datamodel_dsl/shared_model.py` followed by `family_<id>.py` modules in parallel.
-The host derives `root.py` and `datamodel.xml`; never edit those derived files.
+The host derives `root.py` and `datamodel.xml`. The Web worker publishes that XML
+as a read-only preview when generation succeeds.
 Existing validated components are reused automatically when the pipeline offers reuse.
 
 Unsupported scalar wire formats require DSL `ExtendedType` declarations and
@@ -52,8 +54,8 @@ Diagnosis is regenerated for current errors. Explain
 failures from the diagnosis and referenced DSL sources, rather than guessing
 from a single log line. Ordinary Unions and PacketUnions have different report
 conversion behavior; consult the language reference and repository guidance.
-After successful generation and validation, the chat agent summarizes the
-result and waits at the second confirmation point. Generation alone does not
+After validation succeeds, the worker republishes the XML with its validated
+status. The chat agent summarizes the result and waits at the second confirmation point. Generation alone does not
 introduce a pause. No further routine user confirmations follow this checkpoint.
 
 ## Step 4: Mutator assessment and generation (index 3)

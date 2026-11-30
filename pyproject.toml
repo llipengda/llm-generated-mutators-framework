@@ -9,6 +9,7 @@ dependencies = [
     "click==8.3.1",
     "faiss-cpu==1.13.2",
     "fastapi>=0.162.0",
+    "httpx>=0.28.1",
     "langchain==1.2.7",
     "langchain-community==0.4.1",
     "langchain-core==1.2.7",
@@ -42,6 +43,4 @@ typeCheckingMode = "strict"
 ignore = ["**/python_fixup.py"]
 
 [dependency-groups]
-dev = [
-    "httpx>=0.28.1",
-]
+dev = []

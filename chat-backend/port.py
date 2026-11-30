@@ -3,24 +3,26 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 from typing import cast
 
 from core.interaction import JSON, PipelineStopped
+from core.run_lock import ROOT
+from chat_backend.datamodel import clear_datamodel, publish_datamodel
 from chat_backend.store import document, Record, Store, uid, now, array
 from chat_backend.workflow import CHECKPOINTS, STEP_NAMES, WORKING
 
 
 class WebInteraction:
-    def __init__(self, store: Store, run_id: str) -> None:
+    def __init__(self, store: Store, run_id: str, repo: Path = ROOT) -> None:
         self.store, self.run_id = store, run_id
+        self.repo = repo
         self.session = str(store.get('run', run_id)['session_id'])
         self.stage_id: str | None = None
         self.lock = threading.RLock()
 
     def agent_instructions(self) -> str:
-        run = self.store.get('run', self.run_id)
-        hints = cast(list[Record], run.get('answer_hints', []))
-        return '\n\n'.join(str(hint['text']) for hint in hints if hint['step'] == run.get('current_step'))
+        return ''
 
     def check_cancelled(self) -> None:
         run = self.store.get('run', self.run_id)
@@ -46,6 +48,8 @@ class WebInteraction:
         job: Record | None = None
         with self.lock, self.store.transaction() as db:
             run = self.store.get('run', self.run_id, db)
+            if run['status'] not in {'starting', 'running', 'waiting_input'}:
+                raise PipelineStopped()
             if kind == 'step_start':
                 index = int(str(payload['index']))
                 for collection in ('stage', 'message'):
@@ -100,6 +104,9 @@ class WebInteraction:
                     if payload.get('error'):
                         stage['error'] = payload['error']
                     self.store.put('stage', stage, db)
+                    if kind == 'step_end' and stage['step'] in {1, 2}:
+                        path = self.repo / 'llm' / 'peach' / str(run['protocol']) / 'datamodel.xml'
+                        publish_datamodel(self.store, run, path, db, validated=stage['step'] == 2)
                     run.update(activity='正在整理阶段结果…', progress=None, packet_types=stage['packet_types'])
                     self.store.save('run', run, db)
                     job = self._job('summary', {})
@@ -135,6 +142,8 @@ class WebInteraction:
             texts = [str(item['text']) for item in requirements if int(str(item['step'])) == target]
             run['requirements'] = cast(list[JSON], requirements)
             if target < index:
+                if target <= 2:
+                    clear_datamodel(self.store, self.session, db)
                 run['confirmed_steps'] = [v for v in array(run.get('confirmed_steps', [])) if isinstance(v, int) and v < target]
                 for collection in ('stage', 'message'):
                     for message in self.store.list(collection, self.session, db):

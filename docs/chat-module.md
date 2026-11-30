@@ -57,15 +57,17 @@ For separate terminals, use `uv run python -m chat_backend --port 8000` and
 `cd chat-ui && npm ci && npm run dev`.
 
 Open the URL printed by Vite. The minimal demo keeps the session ID in browser
-local storage and proxies `/api/peach` to the loopback API. A temporary “新聊天”
+local storage and proxies `/api` to the loopback API. A temporary “新聊天”
 button in the blank area on the left creates a separate session and clears the visible
 draft and attachments. Previous sessions and their running tasks are retained.
 The button belongs to the demo host, not the embeddable component.
 
-`.env` needs `OPENAI_API_KEY` and any provider-specific `OPENAI_BASE_URL` settings.
-The conversation model uses `LLM_CHAT_MODEL`, falling back to `LLM_PEACH_MODEL`,
-then `LLM_MODEL`, then `gpt-5.4`. The existing pipeline/embedding configuration is
-unchanged. The conversational agent first classifies query/command/ambiguous
+Set the shared Web model with `PUT /api/model`. When using the environment
+defaults, the conversation model resolves `LLM_CHAT_MODEL`, then
+`LLM_PEACH_MODEL`, then `LLM_MODEL`, then `gpt-5.4`. A run and its stage summaries
+use the model configured at run start. RFC embeddings use the server's
+embedding configuration.
+The conversational agent first classifies query/command/ambiguous
 intent; only explicit command turns receive operation tools. Queries can search
 project knowledge, retrieve uploaded RFCs, and inspect task evidence. Model
 judgment is still needed for language interpretation; operation validity is
@@ -78,11 +80,11 @@ contents are loaded into every turn and are also available through
 `search_project`. Changes take effect on the next turn without rebuilding the
 frontend. Actual configured limits are supplied separately in the task snapshot.
 Replies prefer concise plain text without fixed sentence or character limits, with Markdown
-used sparingly when useful. The UI renders Markdown in assistant/step messages,
+used sparingly when useful. The UI renders Markdown in assistant messages,
 including lists, code and GFM tables, as streaming snapshots arrive; user messages
 remain literal text. Raw HTML is skipped and links use the renderer's safe URL
 handling. Two questions beneath the welcome message can be sent directly without
-consuming the current draft or selected attachments. Internal tool calls, IDs, server paths and raw logs are omitted
+consuming the current draft. Internal tool calls, IDs, server paths and raw logs are omitted
 from conversation replies; necessary evidence is described in user-facing terms.
 
 ## Embed
@@ -96,77 +98,46 @@ import '@peach/pipeline-chat/style.css';
 
 <div style={{height: 760, width: '100%'}}>
   <PipelineChat
-    apiBaseUrl="/api/peach"
-    sessionId={savedSessionId}
-    onSessionCreated={saveSessionId}
+    apiBaseUrl="/api"
+    sessionId={testCaseId}
+    onDataModelChange={updateReadOnlyXml}
     onCompleted={handleCompleted}
     onClose={closeHostDialog}
   />
 </div>
 ```
 
-The component fills its container. The host owns the modal, navigation and
-identity. Closing/unmounting cancels client connections/uploads, not the worker.
-Pass `request(input, init)` to adapt fetch authentication for every request,
-including SSE and downloads. Native same-origin uploads expose byte progress
-through XHR; custom request adapters expose upload/validation completion only.
-Failed uploads can be retried individually. Reusing a component with an existing
-session restores history, attachments, pending questions, artifacts and status.
+The component fills its container. The host supplies the TestSec test case ID
+and can display the latest XML and validation status via `onDataModelChange`.
+Closing the view cancels browser connections and uploads. Use the stop button
+to cancel an active worker. Native uploads report byte progress through XHR.
+A custom `request(input, init)` adapter can integrate the host's transport.
 
 ## HTTP and events
 
-All routes are under `/api/peach`:
+The [TestSec API reference](chat-api.md) lists the nine operations under `/api`.
+`PUT /api/sessions/{id}` opens or creates the case session and returns the state
+needed to reconnect. SSE retains cumulative message text and uses the frame
+`id` as its replay cursor.
 
-| Route | Contract |
-| --- | --- |
-| `POST /sessions` | `{language?: "zh-CN"}`; creates a conversation, not a worker |
-| `GET /sessions/{id}` | Configuration, attachments, runs, pending questions, limits |
-| `GET /sessions/{id}/messages?offset=0&limit=100` | `{items, next_offset}` |
-| `POST /sessions/{id}/messages` | `{text, attachment_ids, client_message_id}`; returns queued message |
-| `POST /sessions/{id}/attachments` | Multipart `kind=spec\|seed`, `file` |
-| `DELETE /sessions/{id}/attachments/{attachmentId}` | Only unreferenced attachments |
-| `POST /sessions/{id}/responses` | `{request_id, value, text}` |
-| `POST /sessions/{id}/stop` | Requests cooperative cancellation |
-| `GET /sessions/{id}/events?after=0` | SSE; also accepts `Last-Event-ID` |
-| `GET /sessions/{id}/artifacts` | Archived artifacts with run IDs/status |
-| `GET /sessions/{id}/artifacts/{artifactId}` | Authorized download |
+Messages contain text. The assistant uses files uploaded to the session.
+The Continue button sends “继续” as a text message, and the agent handles
+confirmation and resumption. Stop and attachment removal use their own routes.
 
-OpenAPI is available at `/docs` during local development. Validation errors are
-400/422, missing/foreign records are 404, and conflicting lifecycle operations
-are 409. Client message IDs must be reused on transport retry and must not be
-reused with different content. Question values retain their exact JSON types.
-Duplicate identical answers do not execute twice; conflicting/expired answers
-are rejected.
+DataModel XML is read-only in the Web module. SSE publishes the initial XML when
+generation finishes and publishes it again with validation status after a
+successful check. When re-execution invalidates the preview, SSE clears it.
+The latest successful ZIP contains the combined protocol DLL and `datamodel.xml`.
 
-SSE data has `{event_id, session_id, type, time, payload}`. Types include
-`message`, `run`, `attachment`, `attachment_deleted`, `request`, `artifact`,
-`progress`, and `agent_tool`. Events are durable, ordered and replayable.
-`run.activity` updates the single work indicator. Stage evidence and dispatch
-records stay in private `stage`/`dispatch` documents; they are not chat messages.
-`message` events upsert by message ID, including streamed stage summaries.
-The conversation agent consumes model text tokens and persists cumulative reply
-snapshots, batched at roughly 80 ms as tokens arrive. Assistant messages have
-`status: running`, then `completed` or `failed`; the first text is delivered before
-generation finishes. Tool arguments, tool output and reasoning blocks are not
-forwarded as reply text. Existing non-streaming custom responders remain supported.
-Reconnect/reload restores the current partial text and replays subsequent snapshots
-without appending duplicate tokens. Failures retain partial text and add an error
-notice to the same reply; service restart marks unfinished replies `interrupted`.
-The client deduplicates event IDs. Each stage execution has a new summary message;
-`superseded` marks obsolete results, which are hidden in the chat view.
-Only one ZIP per run is offered for download, containing the final combined
-`<PROTOCOL>.dll` and `datamodel.xml` at its root. Source files, intermediate DLLs
-and logs remain internal evidence and cannot be downloaded through the artifact
-endpoint. Existing archived runs receive the same bundle on demand when both
-final files are present; incomplete outputs are not published as bundles.
+Model credentials are stored in the server-owned `models.sqlite3` file with
+owner-only permissions.
 
 ## Persistence and process lifecycle
 
 Default storage: `.cache/peach-chat/`; override `PEACH_CHAT_DATA_DIR`.
 SQLite WAL stores documents/events. Attachments and immutable run inputs live
 under that directory. Each run has `seeds/`, `worker.log`, and `archive/`.
-The archive contains protocol output, logs, checkpoint and seed-name mapping in
-the run record. Live pipeline output/checkpoints retain their existing locations.
+The archive contains protocol output, logs and a pipeline checkpoint. Live pipeline output/checkpoints retain their existing locations.
 No cleanup is automatic. Back up the whole data directory, not SQLite alone.
 
 One API process owns a data-directory lease. Each generation runs in a fresh
@@ -197,27 +168,14 @@ Default limits, overridden by integer environment variables:
 | --- | --- |
 | `PEACH_CHAT_FILE_BYTES` | 52,428,800 |
 | `PEACH_CHAT_SESSION_BYTES` | 209,715,200 |
-| `PEACH_CHAT_EXTRACTED_BYTES` | 524,288,000 |
 | `PEACH_CHAT_SEED_COUNT` | 10,000 |
 
-Specifications must be searchable PDF or UTF-8 TXT; OCR is not included. ZIP
-entries are converted to stable seed names, with original-name mappings retained.
-Unsafe paths, links, special files, duplicate names, empty seeds and oversized
-archives are rejected. Server-generated storage names prevent client path control.
-Attachments already used by a message/run cannot be physically deleted.
+Specifications must be searchable PDF or UTF-8 TXT. Packet samples use
+nonempty `.raw` files. An attachment referenced by a run is kept for resumption.
+The server checks the multipart body limit and the uploaded file size separately.
 
-The command binds to `127.0.0.1` and accepts same-origin loopback requests. For
-hosting, put it behind the host application's same-origin authenticated proxy:
-set a strong `PEACH_CHAT_PROXY_TOKEN`, strip incoming identity headers at the
-proxy, and inject `X-Peach-Proxy-Token` and the authenticated `X-Peach-User`.
-Keep the token server-side; never ship it in the React bundle. The API checks
-session ownership for every route. Do not expose the backend without this proxy.
-Disable buffering for SSE and allow long-lived responses. Configure proxy body
-limits at or just above the per-file limit plus multipart overhead. The API also bounds the request body
-before multipart parsing and enforces the exact file limit after parsing.
-
-The shared generation workspace and protocol output layout are intended for a
-trusted host application, not an untrusted multi-tenant execution sandbox.
+The API command binds to `127.0.0.1`. TestSec can forward `/api` to it using its
+same-origin proxy. Keep event requests open and disable proxy buffering for SSE.
 
 ## Validate
 

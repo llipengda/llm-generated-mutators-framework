@@ -12,6 +12,7 @@ from langchain_core.retrievers import BaseRetriever
 
 from prompts import join_prompt_sections
 from prompts import system as system_prompts
+from core import chat_endpoint
 from core.config import get_language, get_protocol_name
 from core.language import language_instructions
 from core.agent_types import AgentGraph
@@ -101,16 +102,12 @@ def build_agent_graph(
     if config is None:
         config = AgentConfig(language=get_language())
 
-    if config.reasoning_format is not None:
-        # The local OpenAI-compatible endpoint expects this as a top-level
-        # chat-completions body field, which ChatOpenAI exposes via extra_body.
-        llm = ChatOpenAI(
-            temperature=config.temperature,
-            model=config.model,
-            extra_body={"reasoning_format": config.reasoning_format},
-        )
-    else:
-        llm = ChatOpenAI(temperature=config.temperature, model=config.model)
+    endpoint = chat_endpoint.worker_chat_endpoint
+    # The local OpenAI-compatible endpoint expects this as a top-level
+    # chat-completions body field, which ChatOpenAI exposes via extra_body.
+    extra_body = {"reasoning_format": config.reasoning_format} if config.reasoning_format is not None else None
+    options: chat_endpoint.ChatEndpointOptions = endpoint.options() if endpoint else {}
+    llm = ChatOpenAI(temperature=config.temperature, model=config.model, extra_body=extra_body, **options)
     rfc_search = make_rfc_search(retriever)
     selected_read_files = None if read_files is None else tuple(read_files)
     selected_write_files = None if write_files is None else tuple(write_files)

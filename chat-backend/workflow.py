@@ -45,10 +45,7 @@ def fallback_summary(stage: Record) -> str:
     if index == 0:
         types = array(stage.get('packet_types', []))
         found = f'，共识别出 {len(types)} 类：' + '、'.join(str(t) for t in types) if types else ''
-        next_action = '接下来会自动开始生成 DataModel。' if stage.get('auto_continue') else '请确认结果，点击“继续”后开始生成 DataModel。'
-        return f'报文类型提取已完成{found}。{next_action}'
-    if index == 2 and stage.get('auto_continue'):
-        return 'DataModel 生成与校验已完成，接下来会自动开始生成变异器。'
+        return f'报文类型提取已完成{found}。请确认结果，点击“继续”后开始生成 DataModel。'
     if index == 4 and any(isinstance(item, dict) and item.get('type') == 'success'
                           and str(item.get('text', '')).startswith('Disabled mutators: ')
                           for item in array(stage.get('evidence', []))):

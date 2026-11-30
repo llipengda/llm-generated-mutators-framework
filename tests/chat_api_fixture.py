@@ -35,9 +35,12 @@ class FixtureAgent:
             return '协议规范文档描述报文结构、字段含义和通信规则。请上传 PDF 或 TXT 文档。'
         if text == '合法数据包是什么？':
             return '合法数据包可以是**单条完整报文**，也可以是**报文序列**，以 `.raw` 二进制文件上传。\n\n虚构三字节协议的报文序列示例：\n\n```text\n01 05 00 01 0A 01\n```'
+        if text == '恢复':
+            self.service.resume(session)
+            return '已从保存的进度恢复。'
         if text.startswith('开始'):
             attachments = self.service.store.list('attachment', session)
-            self.service.start(session, StartRun(protocol='chatfixture_browser', attachment_ids=[a['id'] for a in attachments], auto_continue=bool(message.get('auto_continue', False))))
+            self.service.start(session, StartRun(protocol='chatfixture_browser', attachment_ids=[a['id'] for a in attachments]))
             return '已启动测试流水线。'
         if text.startswith('修改'):
             self.service.requirement(session, StepRequirement(step=0, text=text))

@@ -1,6 +1,7 @@
 """Fresh interpreter entry point; no HTTP imports or shared global config."""
 from __future__ import annotations
 
+import json
 import logging
 import os
 from pathlib import Path
@@ -9,7 +10,11 @@ import signal
 import sys
 import threading
 import time
+from typing import cast
 
+from pydantic import SecretStr
+
+from core import chat_endpoint
 from core.config import build_config_from_args, load_env
 from core.interaction import PipelineStopped, use_interaction
 from core.log import log_session
@@ -34,6 +39,7 @@ class ProgressHandler(logging.Handler):
 
 
 def main() -> None:
+    endpoint_json = os.environ.pop('PEACH_CHAT_WORKER_ENDPOINT', None)
     store, run_id = Store(Path(sys.argv[1])), sys.argv[2]
     run = store.get('run', run_id)
     parent = int(os.environ['PEACH_CHAT_PARENT_PID'])
@@ -67,6 +73,13 @@ def main() -> None:
             checkpoint.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(archive / 'pipeline_state.json', checkpoint)
         load_env()
+        if endpoint_json is not None:
+            endpoint = cast(dict[str, str], json.loads(endpoint_json))
+            chat_endpoint.worker_chat_endpoint = chat_endpoint.ChatEndpoint(
+                endpoint['model'], endpoint['url'], SecretStr(endpoint['api_key'])
+            )
+            os.environ['LLM_PEACH_MODEL'] = endpoint['model']
+            os.environ['LLM_DIAGNOSER_MODEL'] = endpoint['model']
         build_config_from_args(protocol, str(run['seed_dir']), strings(run['rfc_paths']), language=str(run['language']))
         with use_interaction(port), log_session(protocol) as pipeline_log:
             with store.transaction() as db:

@@ -1,25 +1,32 @@
 import {test, expect} from '@playwright/test';
 
-test('auto continue runs through both checkpoints and fits a narrow composer', async ({page}) => {
+test('stops and resumes through a text message on a narrow screen', async ({page}) => {
   await page.setViewportSize({width: 375, height: 812});
   await page.goto('/');
   await expect(page.getByLabel('上传规范')).toBeEnabled();
-  const auto = page.getByRole('checkbox', {name: '自动继续'});
-  await expect(auto).not.toBeChecked();
-  await auto.check();
-  await page.getByLabel('上传规范').setInputFiles({name: 'mqtt.txt', mimeType: 'text/plain', buffer: Buffer.from('MQTT protocol specification')});
+  await page.getByLabel('上传规范').setInputFiles({name: 'mqtt.txt', mimeType: 'text/plain', buffer: Buffer.from('MQTT fixture specification')});
   await page.getByLabel('上传数据包').setInputFiles({name: 'connect.raw', mimeType: 'application/octet-stream', buffer: Buffer.from([16, 0])});
   await expect(page.getByText('已上传文件（2）')).toBeVisible();
   await page.getByLabel('消息', {exact: true}).fill('开始生成 MQTT');
-  await page.getByRole('button', {name: '发送', exact: true}).click();
+  const send = page.getByRole('button', {name: '发送', exact: true});
+  await send.click();
+  const next = page.getByRole('button', {name: '继续', exact: true});
+  await expect(next).toBeEnabled();
+  await page.getByRole('button', {name: '停止', exact: true}).click();
+  await expect(page.getByText(/生成已停止/)).toBeVisible();
+  const id = await page.evaluate(() => localStorage.getItem('peach-chat-session'));
+  expect((await (await page.request.put(`/api/sessions/${id}`)).json()).run.status).toBe('stopped');
+  await page.getByLabel('消息', {exact: true}).fill('恢复');
+  await send.click();
+  await expect(page.getByText('已从保存的进度恢复。')).toBeVisible();
+  await expect(next).toBeEnabled();
+  await next.click();
+  await expect(page.getByText('DataModel 生成与校验已完成。请确认结果，点击“继续”后开始生成变异器。')).toBeVisible();
+  await expect(next).toBeEnabled();
+  await next.click();
   await expect(page.getByText(/产物已准备好/)).toBeVisible();
-  await expect(page.getByText(/DataModel 生成与校验已完成，接下来会自动开始/)).toBeVisible();
-  await expect(page.getByRole('button', {name: '继续', exact: true})).toHaveCount(0);
-  const checkBounds = await auto.boundingBox();
-  const sendBounds = await page.getByRole('button', {name: '发送', exact: true}).boundingBox();
-  expect(checkBounds!.x + checkBounds!.width).toBeLessThan(sendBounds!.x);
-  expect(sendBounds!.x + sendBounds!.width).toBeLessThanOrEqual(375);
-  await page.screenshot({path: 'test-results/auto-continue-mobile.png', fullPage: true});
+  const bounds = await send.boundingBox();
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(375);
 });
 
 test('welcome suggestions send questions directly and answers render Markdown', async ({page}) => {
@@ -57,7 +64,7 @@ test('starts a separate conversation from the external new-chat button', async (
   await expect(page.locator('.pc-assistant')).toHaveCount(1);
   const current = await page.evaluate(() => localStorage.getItem('peach-chat-session'));
   expect(current).toBeTruthy();
-  const oldSession = await page.request.get(`/api/peach/sessions/${previous}`);
+  const oldSession = await page.request.put(`/api/sessions/${previous}`);
   expect((await oldSession.json()).attachments).toHaveLength(1);
   await page.reload();
   await expect(page.getByLabel('上传规范')).toBeEnabled();
@@ -98,9 +105,33 @@ test('uploads, converses during execution, reconnects, repairs and downloads art
   await page.reload();
   await expect(page.getByRole('button', {name: '继续', exact: true})).toBeVisible();
   await expect(page.getByText(/报文类型提取已完成/)).toBeVisible();
+  const session = await page.evaluate(() => localStorage.getItem('peach-chat-session'));
+  const sessionPath = `/api/sessions/${session}`;
+  const before = await (await page.request.put(sessionPath)).json();
+  expect(before.datamodel).toBeNull();
   await page.getByLabel('消息', {exact: true}).fill('继续');
   await page.getByRole('button', {name: '发送', exact: true}).click();
   await expect(page.getByText('DataModel 生成与校验已完成。请确认结果，点击“继续”后开始生成变异器。', {exact: true})).toBeVisible();
+  const event = await page.evaluate(({path, after}) => new Promise((resolve, reject) => {
+    const stream = new EventSource(`${path}/events?after=${after}`);
+    const timeout = setTimeout(() => {stream.close(); reject(new Error('DataModel SSE event missing'));}, 5000);
+    const previews: {xml: string; validated: boolean}[] = [];
+    stream.onmessage = message => {
+      const data = JSON.parse(message.data);
+      if (data.type !== 'datamodel' || !data.payload) return;
+      previews.push(data.payload);
+      if (data.payload.validated) {
+        clearTimeout(timeout);
+        stream.close();
+        resolve(previews);
+      }
+    };
+  }), {path: sessionPath, after: before.cursor});
+  const restored = await (await page.request.put(sessionPath)).json();
+  expect(event).toEqual([{xml: '<Peach/>', validated: false}, {xml: '<Peach/>', validated: true}]);
+  expect(restored.datamodel).toEqual({xml: '<Peach/>', validated: true});
+  await expect(page.getByRole('textbox', {name: 'DataModel XML'})).toHaveValue('<Peach/>');
+  await expect(page.getByRole('textbox', {name: 'DataModel XML'})).toHaveAttribute('readonly', '');
   await page.getByRole('button', {name: '继续', exact: true}).click();
   await expect(page.getByText(/产物已准备好/)).toBeVisible();
   await expect(page.getByText('变异器校验已完成，接下来进行最终编译。', {exact: true})).toBeVisible();

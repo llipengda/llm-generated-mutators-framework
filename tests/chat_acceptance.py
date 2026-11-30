@@ -36,7 +36,8 @@ def main() -> None:
     service = Sessions(store)
     queue = AgentQueue(service)
     queue.start()
-    session = str(service.create('local', 'en')['id'])
+    session = protocol
+    service.open(session)
     spec_text = f'''Specification of the {protocol} binary protocol, version 1.
 There is exactly one packet type named Request. Each Request is exactly three bytes.
 Byte 0 is an unsigned eight-bit packet_type token, always hexadecimal 01.
@@ -54,7 +55,7 @@ Example: 01 0A 02 is a diagnostic request with quantity 10.
         spec = asyncio.run(upload(store, session, 'spec', UploadFile(BytesIO(spec_text.encode()), filename='spec.txt'), Limits()))
         seeds = [asyncio.run(upload(store, session, 'seed', UploadFile(BytesIO(raw), filename=f'seed{i}.raw'), Limits()))
                  for i, raw in enumerate([b'\x01\x01\x00', b'\x01\x0a\x02'])]
-        question = service.submit_message(session, UserMessage(text='Explain how this project validates a DataModel and interprets [N] mutators. Do not start or change any task. Cite the project documentation.', client_message_id='live-question'))
+        question = service.submit_message(session, UserMessage(text='Explain how this project validates a DataModel and interprets [N] mutators. Do not start or change any task. Cite the project documentation.'))
         print('Checking live conversation agent...', flush=True)
         reply = ConversationAgent(service).reply(session, question)
         if not reply.strip():

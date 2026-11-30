@@ -18,12 +18,12 @@ from core.interaction import use_interaction
 from core.run_lock import RunLock
 from chat_backend.agent import AgentQueue, ConversationAgent, public
 from chat_backend.api import create_app
-from chat_backend.models import InputResponse, StartRun, StepRequirement, UserMessage
+from chat_backend.models import InputResponse, ModelConfig, StartRun, StepRequirement, UserMessage
 from chat_backend.port import WebInteraction
 from chat_backend.questions import question, validate_answer
 from chat_backend.service import Conflict, Sessions
 from chat_backend.store import Store
-from chat_backend.uploads import Limits, extract_seeds, upload
+from chat_backend.uploads import Limits, upload
 
 
 class Echo:
@@ -37,7 +37,8 @@ class ChatTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.store = Store(self.root / 'data')
         self.service = Sessions(self.store, self.root)
-        self.session = str(self.service.create('local', 'zh-CN')['id'])
+        self.session = 'case-1'
+        self.service.open(self.session)
         self.queues = []
 
     def tearDown(self):
@@ -63,7 +64,7 @@ class ChatTests(unittest.TestCase):
         self.store.message('other', 'user', 'hidden')
         self.store.message(self.session, 'assistant', 'second')
         events = self.store.events(self.session, 0)
-        self.assertEqual(len(events), 3)
+        self.assertEqual(len(events), 2)
         self.assertEqual([e['event_id'] for e in events], sorted(e['event_id'] for e in events))
         self.assertEqual(len(self.store.events(self.session, events[-2]['event_id'])), 1)
         self.assertNotIn('hidden', json.dumps(events))
@@ -93,13 +94,11 @@ class ChatTests(unittest.TestCase):
         port.emit('agent_start', {'title': 'Step 5: Fix Mutators'})
         self.assertIn('正在修复变异器', self.store.get('run', 'run')['activity'])
 
-    def test_message_idempotency_and_conflicting_content(self):
-        body = UserMessage(text='hello', client_message_id='one')
-        a = self.service.submit_message(self.session, body)
-        b = self.service.submit_message(self.session, body)
-        self.assertEqual(a['id'], b['id'])
-        with self.assertRaises(Conflict):
-            self.service.submit_message(self.session, UserMessage(text='changed', client_message_id='one'))
+    def test_identical_sends_create_separate_messages(self):
+        body = UserMessage(text='hello')
+        first = self.service.submit_message(self.session, body)
+        second = self.service.submit_message(self.session, body)
+        self.assertNotEqual(first['id'], second['id'])
 
     def test_single_consumer(self):
         order = []
@@ -111,7 +110,7 @@ class ChatTests(unittest.TestCase):
                 return 'done'
         queue = AgentQueue(self.service, Responder())
         for i in range(5):
-            self.service.submit_message(self.session, UserMessage(text=str(i), client_message_id=str(i)))
+            self.service.submit_message(self.session, UserMessage(text=str(i)))
             queue.enqueue(self.session)
         deadline = time.monotonic() + 3
         while self.session in queue.running and time.monotonic() < deadline:
@@ -160,43 +159,6 @@ class ChatTests(unittest.TestCase):
         self.service.stop(self.session)
         with self.assertRaises(Conflict):
             self.service.respond(self.session, InputResponse(request_id='q', value='disable'))
-
-    def test_auto_continue_completes_checkpoints_after_summaries(self):
-        run = self.add_run()
-        run.update(auto_continue=True, confirmed_steps=[])
-        with self.store.transaction() as db:
-            self.store.save('run', run, db)
-        self.start_queue()
-        port = WebInteraction(self.store, 'run')
-        for step in (0, 2):
-            port.emit('step_start', {'index': step})
-            thread = threading.Thread(target=lambda: port.emit('step_end', {'index': step, 'packet_types': ['A']}))
-            thread.start()
-            thread.join(3)
-            if thread.is_alive():
-                self.service.stop(self.session)
-                thread.join(2)
-                self.fail('Automatic checkpoint waited for user input')
-            current = self.store.get('run', 'run')
-            self.assertEqual(current['status'], 'running')
-            self.assertIn(step, current['confirmed_steps'])
-            self.assertEqual(current['next_step'], step + 1)
-        self.assertEqual(self.store.list('request', self.session), [])
-        summaries = self.store.list('message', self.session)
-        self.assertEqual(len(summaries), 2)
-        self.assertTrue(all(m['status'] == 'completed' and '自动开始' in m['text'] for m in summaries))
-
-    def test_auto_continue_is_bound_to_message_and_start_tool(self):
-        message = self.service.submit_message(self.session, UserMessage(
-            text='开始', client_message_id='auto', auto_continue=True))
-        self.assertTrue(message['auto_continue'])
-        with self.assertRaises(Conflict):
-            self.service.submit_message(self.session, UserMessage(text='开始', client_message_id='auto'))
-        tool = next(t for t in ConversationAgent(self.service).tools(self.session, True, message['auto_continue'])
-                    if t.name == 'start_run')
-        with patch.object(self.service, 'start', return_value={'id': 'new'}) as start:
-            tool.invoke({'protocol': 'mqtt', 'attachment_ids': []})
-            self.assertTrue(start.call_args.args[1].auto_continue)
 
     def test_choice_types_are_exact(self):
         request = question('ask_resume_state', {})
@@ -379,14 +341,14 @@ class ChatTests(unittest.TestCase):
         writable = {t.name for t in agent.tools(self.session, True)}
         self.assertIn('search_project', readonly)
         self.assertNotIn('start_run', readonly)
-        self.assertEqual(writable - readonly, {'start_run', 'respond_to_question', 'submit_step_requirement', 'request_stop'})
+        self.assertEqual(writable - readonly, {'start_run', 'resume_run', 'respond_to_question', 'submit_step_requirement', 'request_stop'})
         result = next(t for t in agent.tools(self.session, False) if t.name == 'search_project').invoke({'query': 'Mutator'})
         self.assertIsInstance(result, str)
 
     def test_agent_classification_fails_closed_and_queries_cannot_write(self):
         from langchain_core.messages import AIMessage
         for classification, writable in [('{"mode":"query"}', False), ('unparseable', False), ('{"mode":"command"}', True)]:
-            message = self.service.submit_message(self.session, UserMessage(text='Explain validation', client_message_id=classification))
+            message = self.service.submit_message(self.session, UserMessage(text='Explain validation'))
             with patch('chat_backend.agent.ChatOpenAI') as model, patch('chat_backend.agent.create_agent') as graph:
                 model.return_value.invoke.return_value = AIMessage(content=classification)
                 graph.return_value.stream.return_value = [(AIMessage(content='Evidence: docs/chat-workflow.md'), {'langgraph_node': 'model'})]
@@ -460,6 +422,24 @@ class ChatTests(unittest.TestCase):
         self.assertGreater(len(chunks), 1)
         self.assertEqual(''.join(chunks), '支持多个 .raw 数据包。')
 
+    def test_chat_uses_global_model_and_command_exposes_resume_tool(self):
+        from langchain_core.messages import AIMessage
+
+        self.service.models.save(ModelConfig(url='https://example.com/v1', model='shared', api_key='key'))
+        message = self.service.submit_message(self.session, UserMessage(text='恢复'))
+        with patch('chat_backend.agent.ChatOpenAI') as factory, patch('chat_backend.agent.create_agent') as graph:
+            factory.return_value.invoke.return_value = AIMessage(content='{"mode":"command"}')
+            graph.return_value.stream.return_value = [(AIMessage(content='OK'), {'langgraph_node': 'model'})]
+            ConversationAgent(self.service).reply(self.session, message)
+            self.assertEqual(factory.call_args.kwargs['model'], 'shared')
+            self.assertEqual(factory.call_args.kwargs['base_url'], 'https://example.com/v1')
+            self.assertEqual(factory.call_args.kwargs['api_key'].get_secret_value(), 'key')
+            resume_tool = next(tool for tool in graph.call_args.kwargs['tools'] if tool.name == 'resume_run')
+            with patch.object(self.service, 'resume', return_value={'id': 'run'}) as resume:
+                self.assertEqual(json.loads(resume_tool.invoke({})), {'id': 'run'})
+                self.assertEqual(resume.call_args.args, (self.session,))
+                self.assertEqual(resume.call_args.kwargs['endpoint'].model, 'shared')
+
     def test_provider_stream_preserves_reasoning_across_tool_calls_without_exposing_it(self):
         import httpx
         from langchain_openai import ChatOpenAI
@@ -510,7 +490,7 @@ class ChatTests(unittest.TestCase):
                     raise RuntimeError('Test did not release stream')
                 yield '，第二部分'
 
-        message = self.service.submit_message(self.session, UserMessage(text='hello', client_message_id='stream'))
+        message = self.service.submit_message(self.session, UserMessage(text='hello'))
         queue = AgentQueue(self.service, StreamingEcho())
         try:
             queue.enqueue(self.session)
@@ -540,7 +520,7 @@ class ChatTests(unittest.TestCase):
             def stream_reply(self, session, message):
                 yield '已收到'
                 raise RuntimeError('private provider failure')
-        message = self.service.submit_message(self.session, UserMessage(text='hello', client_message_id='broken'))
+        message = self.service.submit_message(self.session, UserMessage(text='hello'))
         with self.assertLogs('chat_backend.agent', level='ERROR'):
             AgentQueue(self.service, BrokenStream())._drain(self.session)
         messages = self.store.list('message', self.session)
@@ -554,16 +534,6 @@ class ChatTests(unittest.TestCase):
         recovered = self.store.get('message', str(interrupted['id']))
         self.assertEqual(recovered['status'], 'interrupted')
         self.assertEqual(recovered['text'], '部分回复')
-
-    def test_repair_hint_reaches_step_agents(self):
-        self.add_run('waiting_input')
-        with self.store.transaction() as db:
-            run = self.store.get('run', 'run', db)
-            run['current_step'] = 4
-            self.store.put('run', run, db)
-            self.store.save('request', dict(id='q', session_id=self.session, run_id='run', status='pending', **question('ask_mutator_failure_action', {})), db)
-        self.service.respond(self.session, InputResponse(request_id='q', value='repair', text='preserve enum boundaries'))
-        self.assertEqual(WebInteraction(self.store, 'run').agent_instructions(), 'preserve enum boundaries')
 
     def test_restart_archives_matching_checkpoint_once(self):
         self.add_run('running')
@@ -607,7 +577,7 @@ class ChatTests(unittest.TestCase):
             pass
 
     def test_public_data_hides_paths_recursively(self):
-        record = public({'owner': 'secret', 'attachments': [{'path': '/secret', 'name': 'file'}]})
+        record = public({'path': '/secret', 'attachments': [{'path': '/secret', 'name': 'file'}]})
         self.assertEqual(record, {'attachments': [{'name': 'file'}]})
 
 
@@ -623,13 +593,13 @@ class UploadTests(unittest.TestCase):
     def upload(self, name, content, kind='seed', limits=None):
         return asyncio.run(upload(self.store, 's', kind, UploadFile(BytesIO(content), filename=name), limits or Limits()))
 
-    def test_spec_and_stable_seed_names(self):
+    def test_spec_and_raw_samples(self):
         spec = self.upload('protocol.txt', b'CONNECT optional field', 'spec')
-        seed = self.upload('../../seed.bin', b'\x01\x00')
+        seed = self.upload('../../seed.raw', b'\x01\x00')
         self.assertEqual(spec['kind'], 'spec')
-        self.assertEqual(seed['seed_map'][0]['file'], '00000.raw')
-        self.assertEqual(seed['name'], 'seed.bin')
-        self.assertTrue((Path(seed['directory']) / 'seeds/00000.raw').is_file())
+        self.assertEqual(seed['name'], 'seed.raw')
+        self.assertEqual(Path(seed['path']).read_bytes(), b'\x01\x00')
+        self.assertNotIn('seed_map', seed)
 
     def test_empty_invalid_and_limits_leave_no_attachment(self):
         for name, content, kind in [('empty.raw', b'', 'seed'), ('bad.pdf', b'not PDF', 'spec'), ('empty.txt', b'  ', 'spec'), ('bad.zip', b'broken', 'seed')]:
@@ -639,42 +609,15 @@ class UploadTests(unittest.TestCase):
             self.upload('large.raw', b'1234', limits=Limits(file_bytes=3))
         self.assertEqual(self.store.list('attachment', 's'), [])
 
-    def zip_content(self, names):
-        stream = BytesIO()
-        with zipfile.ZipFile(stream, 'w') as archive:
-            for name, content in names:
-                archive.writestr(name, content)
-        return stream.getvalue()
-
-    def test_zip_mapping_and_session_limits(self):
-        item = self.upload('seeds.zip', self.zip_content([('folder/a.raw', b'1'), ('b.raw', b'2')]))
-        self.assertEqual([m['original_name'] for m in item['seed_map']], ['folder/a.raw', 'b.raw'])
-        with self.assertRaises(ValueError):
-            self.upload('extra.raw', b'3', limits=Limits(seed_count=2))
-        with self.assertRaises(ValueError):
-            self.upload('extra.raw', b'1234', limits=Limits(session_bytes=1))
-
-    def test_unsafe_zip_entries_rejected(self):
-        names = ['../escape', '/absolute', 'C:/windows', 'folder\\escape']
-        for name in names:
-            with self.subTest(name=name), self.assertRaises(ValueError):
-                self.upload('bad.zip', self.zip_content([(name, b'x')]))
-        with self.assertRaises(ValueError):
-            self.upload('bad.zip', self.zip_content([('A', b'x'), ('a', b'x')]))
-        stream = BytesIO()
-        with zipfile.ZipFile(stream, 'w') as archive:
-            entry = zipfile.ZipInfo('link')
-            entry.external_attr = 0o120777 << 16
-            archive.writestr(entry, 'target')
-        with self.assertRaises(ValueError):
-            self.upload('bad.zip', stream.getvalue())
-
-    def test_zip_extraction_limits(self):
-        data = self.zip_content([('a', b'1'), ('b', b'2')])
-        with self.assertRaises(ValueError):
-            self.upload('s.zip', data, limits=Limits(seed_count=1))
-        with self.assertRaises(ValueError):
-            self.upload('s.zip', data, limits=Limits(extracted_bytes=1))
+    def test_raw_only_and_session_limits(self):
+        for name in ('seed.zip', 'seed.bin'):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'must be .raw'):
+                self.upload(name, b'packet')
+        self.upload('one.raw', b'1', limits=Limits(seed_count=1))
+        with self.assertRaisesRegex(ValueError, 'seed count'):
+            self.upload('two.raw', b'2', limits=Limits(seed_count=1))
+        with self.assertRaisesRegex(ValueError, 'upload size'):
+            self.upload('two.raw', b'2', limits=Limits(session_bytes=1))
 
 
 class ApiTests(unittest.TestCase):
@@ -683,99 +626,109 @@ class ApiTests(unittest.TestCase):
         self.app = create_app(Path(self.temp.name), responder=Echo())
         self.client = TestClient(self.app)
         self.client.__enter__()
-        self.session = self.client.post('/api/peach/sessions', json={}).json()['id']
-        self.base = f'/api/peach/sessions/{self.session}'
+        self.session = 'test-case-1'
+        self.base = f'/api/sessions/{self.session}'
+        self.assertEqual(self.client.put(self.base).status_code, 200)
 
     def tearDown(self):
         self.client.__exit__(None, None, None)
         self.temp.cleanup()
 
-    def test_session_messages_and_attachment_flow(self):
-        snapshot = self.client.get(self.base).json()
-        self.assertEqual(snapshot['limits']['seed_count'], 10000)
-        attachment = self.client.post(self.base + '/attachments', data={'kind': 'spec'}, files={'file': ('spec.txt', b'protocol content', 'text/plain')})
-        self.assertEqual(attachment.status_code, 201)
-        self.assertNotIn('path', attachment.json())
-        payload = dict(text='Explain the pipeline', attachment_ids=[attachment.json()['id']], client_message_id='one')
-        self.assertEqual(self.client.post(self.base + '/messages', json=payload).status_code, 202)
+    def snapshot(self):
+        return self.client.put(self.base).json()
+
+    def test_exact_api_routes_and_text_only_messages(self):
+        routes = self.client.get('/openapi.json').json()['paths']
+        methods = {(method, path) for path, entries in routes.items() for method in entries}
+        base = '/api/sessions/{session_id}'
+        self.assertEqual(methods, {
+            ('get', '/api/model'), ('put', '/api/model'), ('put', base),
+            ('post', base + '/attachments'), ('delete', base + '/attachments/{attachment_id}'),
+            ('post', base + '/messages'), ('get', base + '/events'),
+            ('post', base + '/stop'), ('get', base + '/artifact'),
+        })
+        self.assertEqual(set(self.snapshot()), {'cursor', 'messages', 'attachments', 'run', 'datamodel', 'artifact'})
+        self.assertEqual(self.snapshot()['cursor'], 0)
+        item = self.client.post(self.base + '/attachments', data={'kind': 'spec'},
+                                files={'file': ('spec.txt', b'protocol content')})
+        self.assertEqual(item.status_code, 201)
+        self.assertEqual(set(item.json()), {'id', 'name', 'kind'})
+        self.assertEqual(self.client.post(self.base + '/messages',
+            json={'text': 'Explain', 'attachment_ids': [item.json()['id']]}).status_code, 422)
+        self.assertEqual(self.client.post(self.base + '/messages',
+            json={'text': 'Explain', 'datamodel_xml': '<Peach/>'}).status_code, 422)
+        sent = self.client.post(self.base + '/messages', json={'text': 'Explain'})
+        self.assertEqual(sent.status_code, 202)
+        self.assertEqual(set(sent.json()), {'id'})
+        self.assertEqual(self.client.post(self.base + '/messages', json={'text': ' '}).status_code, 400)
         for _ in range(100):
-            messages = self.client.get(self.base + '/messages').json()['items']
-            if any(m['role'] == 'assistant' and m.get('status') == 'completed' for m in messages): break
+            state = self.snapshot()
+            if any(m['role'] == 'assistant' and m.get('status') == 'completed' for m in state['messages']):
+                break
             time.sleep(.02)
-        self.assertEqual(len(messages), 2)
-        self.assertEqual(self.client.post(self.base + '/messages', json=payload).status_code, 202)
-        self.assertEqual(self.client.delete(self.base + '/attachments/' + attachment.json()['id']).status_code, 409)
-        self.assertEqual(self.client.get(self.base + '/messages?limit=1').json()['next_offset'], 1)
+        self.assertEqual(len(state['messages']), 2)
+        self.assertEqual(set(state['messages'][0]), {'id', 'role', 'text', 'status'})
+        self.assertEqual(self.app.state.store.events(self.session, state['cursor']), [])
+        self.assertEqual(self.client.delete(self.base + '/attachments/' + item.json()['id']).status_code, 204)
+        self.assertEqual(self.snapshot()['attachments'], [])
 
-    def test_cross_session_attachment_rejected(self):
-        other = self.client.post('/api/peach/sessions', json={}).json()['id']
-        item = self.client.post(f'/api/peach/sessions/{other}/attachments', data={'kind': 'seed'}, files={'file': ('a.raw', b'x')}).json()
-        result = self.client.post(self.base + '/messages', json=dict(text='use', attachment_ids=[item['id']], client_message_id='foreign'))
-        self.assertEqual(result.status_code, 404)
+    def test_global_model_persists_and_key_stays_private(self):
+        self.assertIsNone(self.client.get('/api/model').json())
+        body = {'url': 'http://localhost:9001/v1/', 'model': 'dev', 'api_key': 'private-key'}
+        expected = {'url': 'http://localhost:9001/v1', 'model': 'dev'}
+        self.assertEqual(self.client.put('/api/model', json=body).json(), expected)
+        self.assertEqual(self.client.get('/api/model').json(), expected)
+        self.assertEqual((Path(self.temp.name) / 'models.sqlite3').stat().st_mode & 0o777, 0o600)
+        replacement = create_app(Path(self.temp.name), responder=Echo())
+        self.assertEqual(replacement.state.service.models.get().model, 'dev')
+        invalid = self.client.put('/api/model', json={'model': '', 'api_key': 'never-echo'})
+        self.assertEqual(invalid.status_code, 422)
+        self.assertNotIn('never-echo', invalid.text)
+        self.assertIsNone(self.client.put('/api/model', content='null',
+            headers={'content-type': 'application/json'}).json())
+        self.assertIsNone(self.client.get('/api/model').json())
 
-    def test_download_exports_only_final_dll_and_datamodel_in_one_zip(self):
+    def test_session_reopens_without_auth_and_keeps_attachments_separate(self):
+        with patch.dict('os.environ', {'PEACH_CHAT_PROXY_TOKEN': 'unused'}):
+            response = self.client.put(self.base, headers={'host': 'testsec.example'})
+            self.assertEqual(response.status_code, 200)
+        other = '/api/sessions/another-case'
+        item = self.client.post(self.base + '/attachments', data={'kind': 'seed'},
+                                files={'file': ('seed.raw', b'x')}).json()
+        self.assertEqual(self.client.put(other).json()['attachments'], [])
+        self.assertEqual(self.client.delete(other + '/attachments/' + item['id']).status_code, 404)
+        self.assertEqual(self.snapshot()['attachments'], [item])
+
+    def test_latest_artifact_is_a_single_completed_zip(self):
         store = self.app.state.store
-        archive = store.root / 'runs' / 'bundle-run' / 'archive'
-        output = archive / 'output'
-        (output / 'Mutators/out').mkdir(parents=True)
-        (output / 'DEMO.dll').write_bytes(b'combined protocol DLL')
-        (output / 'datamodel.xml').write_bytes(b'<Peach/>')
-        (output / 'Mutators/out/packet.dll').write_bytes(b'packet DLL')
-        (output / 'private.cs').write_text('internal source')
-        with store.transaction() as db:
-            store.save('run', dict(id='bundle-run', session_id=self.session, protocol='demo', status='completed', archived=True), db)
-            store.save('artifact', dict(id='source', session_id=self.session, run_id='bundle-run', name='output/private.cs', path=str(output / 'private.cs'), size=15), db)
-        artifacts = self.client.get(self.base + '/artifacts').json()
-        self.assertEqual(len(artifacts), 1)
-        self.assertEqual(artifacts[0]['name'], 'output/demo.zip')
-        self.assertNotIn('path', artifacts[0])
-        self.assertEqual(self.client.get(self.base + '/artifacts').json(), artifacts)
-        response = self.client.get(self.base + '/artifacts/' + artifacts[0]['id'])
+        self.assertEqual(self.client.get(self.base + '/artifact').status_code, 404)
+        for index in (1, 2):
+            archive = store.root / 'runs' / f'run-{index}' / 'archive'
+            output = archive / 'output'
+            output.mkdir(parents=True)
+            (output / 'DEMO.dll').write_bytes(b'compiled fixture')
+            (output / 'datamodel.xml').write_bytes(f'<Peach revision="{index}"/>'.encode())
+            (output / 'private.cs').write_text('internal source')
+            bundle = self.app.state.service._bundle_output(archive, 'demo')
+            with store.transaction() as db:
+                store.save('artifact', dict(id=f'bundle-{index}', session_id=self.session, run_id=f'run-{index}',
+                    name='output/demo.zip', path=str(bundle), kind='bundle', status='completed'), db)
+        self.assertEqual(self.snapshot()['artifact'], 'demo.zip')
+        response = self.client.get(self.base + '/artifact')
         self.assertEqual(response.headers['content-type'], 'application/zip')
         with zipfile.ZipFile(BytesIO(response.content)) as package:
             self.assertEqual(set(package.namelist()), {'DEMO.dll', 'datamodel.xml'})
-            self.assertEqual(package.read('DEMO.dll'), b'combined protocol DLL')
-            self.assertEqual(package.read('datamodel.xml'), b'<Peach/>')
-        self.assertEqual(self.client.get(self.base + '/artifacts/source').status_code, 404)
-        other = self.client.post('/api/peach/sessions', json={}).json()['id']
-        self.assertEqual(self.client.get(f"/api/peach/sessions/{other}/artifacts/{artifacts[0]['id']}").status_code, 404)
+            self.assertEqual(package.read('datamodel.xml'), b'<Peach revision="2"/>')
 
-    def test_incomplete_outputs_do_not_publish_a_zip(self):
-        store = self.app.state.store
-        output = store.root / 'runs' / 'incomplete-run' / 'archive' / 'output'
-        output.mkdir(parents=True)
-        (output / 'datamodel.xml').write_text('<Peach/>')
-        with store.transaction() as db:
-            store.save('run', dict(id='incomplete-run', session_id=self.session, protocol='demo', status='failed', archived=True), db)
-        self.assertEqual(self.client.get(self.base + '/artifacts').json(), [])
-
-    def test_proxy_identity_and_ownership(self):
-        with patch.dict('os.environ', {'PEACH_CHAT_PROXY_TOKEN': 'trusted-secret'}):
-            self.assertEqual(self.client.get(self.base).status_code, 401)
-            headers = {'x-peach-proxy-token': 'trusted-secret', 'x-peach-user': 'someone'}
-            self.assertEqual(self.client.get(self.base, headers=headers).status_code, 404)
-            result = self.client.post('/api/peach/sessions', json={}, headers=headers)
-            self.assertEqual(result.status_code, 201)
-
-    def test_local_cross_origin_and_host_rejected(self):
-        self.assertEqual(self.client.get(self.base, headers={'origin': 'https://evil.example'}).status_code, 403)
-        self.assertEqual(self.client.get(self.base, headers={'host': 'evil.example'}).status_code, 403)
-
-    def test_request_body_limit_rejects_before_parsing(self):
-        response = self.client.post(self.base + '/attachments', content=b'x', headers={'content-length': str(60 * 1024**2)})
+    def test_request_body_limit_and_invalid_seed(self):
+        response = self.client.post(self.base + '/attachments', content=b'x',
+                                    headers={'content-length': str(60 * 1024**2)})
         self.assertEqual(response.status_code, 413)
+        invalid = self.client.post(self.base + '/attachments', data={'kind': 'seed'},
+                                   files={'file': ('seed.zip', b'x')})
+        self.assertEqual(invalid.status_code, 400)
+        self.assertEqual(self.snapshot()['attachments'], [])
 
-    def test_snapshot_cursor_excludes_already_loaded_events(self):
-        snapshot = self.client.get(self.base).json()
-        self.assertGreater(snapshot['event_cursor'], 0)
-        self.assertEqual(self.app.state.store.events(self.session, snapshot['event_cursor']), [])
-
-    def test_attachment_delete_and_invalid_upload(self):
-        response = self.client.post(self.base + '/attachments', data={'kind': 'spec'}, files={'file': ('bad.pdf', b'invalid')})
-        self.assertEqual(response.status_code, 400)
-        item = self.client.post(self.base + '/attachments', data={'kind': 'seed'}, files={'file': ('seed', b'x')}).json()
-        self.assertEqual(self.client.delete(self.base + '/attachments/' + item['id']).status_code, 204)
-        self.assertEqual(self.client.get(self.base).json()['attachments'], [])
 
 class WorkerIntegrationTests(unittest.TestCase):
     def test_real_process_and_simulated_validation_repair(self):
@@ -787,7 +740,8 @@ class WorkerIntegrationTests(unittest.TestCase):
         service = Sessions(store, worker_module='tests.chat_worker_fixture')
         queue = AgentQueue(service, Echo())
         queue.start()
-        session = service.create('local', 'zh-CN')['id']
+        session = 'worker-case'
+        service.open(session)
         protocol = 'chatfixture_' + uuid4().hex[:8]
         try:
             spec = asyncio.run(upload(store, session, 'spec', UploadFile(BytesIO(b'CONNECT field'), filename='spec.txt'), Limits()))
@@ -816,21 +770,24 @@ class WorkerIntegrationTests(unittest.TestCase):
                 time.sleep(.03)
             self.assertEqual(current['status'], 'completed', current)
             self.assertTrue(changed)
+            data_models = [event['payload'] for event in store.events(session, 0) if event['type'] == 'datamodel' and event['payload']]
+            self.assertEqual([dm['validated'] for dm in data_models], [False, True, False, True])
+            self.assertEqual(data_models[-1]['xml'], '<Peach/>')
+            self.assertEqual(service.datamodel(session), data_models[-1])
             steps = [m for m in store.list('message', session) if m.get('kind') == 'stage_summary']
             self.assertGreater(len(steps), 6)
             self.assertTrue(any(m.get('superseded') for m in steps))
-            artifacts = store.list('artifact', session)
-            bundles = service.download_artifacts(session)
-            self.assertEqual(len(bundles), 1)
-            with zipfile.ZipFile(str(bundles[0]['path'])) as package:
+            evidence = store.list('evidence', session)
+            self.assertEqual(len(store.list('artifact', session)), 1)
+            with zipfile.ZipFile(str(service.latest_bundle(session)['path'])) as package:
                 self.assertEqual(set(package.namelist()), {f'{protocol.upper()}.dll', 'datamodel.xml'})
-            self.assertTrue(any(a['name'] == 'output/mutator_manifest.json' for a in artifacts))
+            self.assertTrue(any(a['name'] == 'output/mutator_manifest.json' for a in evidence))
             archive = store.root / 'runs' / run['id'] / 'archive'
             self.assertEqual(json.loads((archive / 'output/mutator_manifest.json').read_text())['action'], 'repair')
             self.assertIn('new packet requirement', (archive / 'output/step_0.txt').read_text())
             # Query tools inspect task evidence without SDK imports or mutation tools.
             tool = next(t for t in ConversationAgent(service).tools(session, False) if t.name == 'read_evidence')
-            manifest = next(a for a in artifacts if a['name'] == 'output/mutator_manifest.json')
+            manifest = next(a for a in evidence if a['name'] == 'output/mutator_manifest.json')
             self.assertIn('repair', tool.invoke({'reference': manifest['id']}))
             with RunLock(ROOT):
                 pass
