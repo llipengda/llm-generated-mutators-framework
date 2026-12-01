@@ -329,6 +329,7 @@ class ProtocolDiscoverySteps(PeachStepMixin):
                 "Search_Class",
                 "Build_DotNet_DLL",
                 "Write_File",
+                "Apply_Patch",
             },
             write_roots=(source_dir,),
         )

@@ -1,6 +1,9 @@
 from prompts import join_prompt_sections
 from prompts import common as common_prompts
 from prompts import datamodel as datamodel_prompts
+from contextlib import nullcontext
+
+from core.rfc_cache import QueryCachedRetriever
 from core.log import run_logged_task
 from core.interaction import report_progress
 import json
@@ -247,7 +250,18 @@ class DatamodelGenerationSteps(PeachStepMixin):
         if not self._reuse_existing_dsl_component(
             shared_path, "shared DSL model"
         ):
-            generate_shared()
+            queries = (
+                query
+                for group in manifest["packet_groups"]
+                if not (dsl_dir / f"family_{group['id']}.py").exists()
+                for query in group.get("rfc_queries", [])
+            )
+            warmup = (
+                self.retriever.warm_queries(queries)
+                if isinstance(self.retriever, QueryCachedRetriever) else nullcontext()
+            )
+            with warmup:
+                generate_shared()
         report_progress(1, '公共数据结构已准备好，正在准备报文模型…')
 
         pending_families: list[tuple[dict[str, Any], int]] = []

@@ -21,8 +21,10 @@ Exact custom type contracts:
 
 Every generated custom type name must start with the protocol prefix
 "{custom_prefix}". This applies to the DSL ExtendedType element_name,
-the [DataElement]/[PitParsable] name, and the C# class name. For example,
-use "{custom_prefix}VarInt", never the unprefixed "VarInt".
+the [DataElement]/[PitParsable] name, and the C# class name. Register each
+type using its exact element_name as the sole argument to both attributes,
+for example [DataElement("{custom_prefix}VarInt")] and [PitParsable("{custom_prefix}VarInt")].
+The single-argument DataElement constructor uses the SDK default DataElementTypes.All.
 
 Before writing code, read
 "./examples/ExampleEscapedUInt.cs" completely. It is the only
@@ -59,6 +61,7 @@ Write "{source_dir}/manifest.json" as a JSON array with exactly one
 object per generated type: {{"wire_type": "...", "element_name":
 "exact type name to pass to DSL ExtendedType", "class_name":
 "fully qualified C# class"}}.
+Use Apply_Patch for localized corrections to an existing source file.
 Use the "Build_DotNet_DLL" tool to compile all generated sources in
 "{source_dir}" to "{dll_path}". If it reports errors or warnings, read the
 diagnostics, fix the sources, and invoke the tool again. Continue until it

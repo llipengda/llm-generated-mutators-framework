@@ -41,6 +41,9 @@ class PeachStepMixin:
     def _finalize_data_type_support(self, report: dict[str, Any]) -> None:
         raise NotImplementedError
 
+    def _compile_custom_data_elements(self, source_dir: Path, dll_path: Path) -> None:
+        raise NotImplementedError
+
     def _custom_data_element_context(self) -> str:
         raise NotImplementedError
 

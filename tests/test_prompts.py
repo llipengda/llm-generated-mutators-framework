@@ -4,11 +4,24 @@ import json
 from pathlib import Path
 import unittest
 
-from prompts import datamodel, join_prompt_sections, mutators
+from prompts import datamodel, discovery, join_prompt_sections, mutators
 from prompts.common import scoped_task
 
 
 class PromptTests(unittest.TestCase):
+    def test_custom_data_element_templates_show_single_argument_registration(self):
+        generation = discovery.custom_scalar_generation(
+            report_path="analysis.json", names=["DemoVarInt"], custom_contracts_json="[]",
+            custom_prefix="Demo", protocol_upper="DEMO", source_dir="DataElements", dll_path="demo.dll",
+        )
+        repair = datamodel.custom_data_element_repair(
+            protocol_name="Demo", diagnosis_path="diagnosis.json", source_files=(Path("DemoVarInt.cs"),),
+        )
+        example = Path(__file__).resolve().parents[1] / "examples" / "ExampleEscapedUInt.cs"
+        self.assertIn('[DataElement("DemoVarInt")]', generation)
+        self.assertIn('[DataElement("...")]', repair)
+        self.assertIn('[DataElement("ExampleEscapedUInt")]', example.read_text(encoding="utf-8"))
+
     def test_run_requirements_are_background_and_do_not_override_task_scope(self):
         task = 'Return packet types only.'
         self.assertEqual(scoped_task(task=task), task)

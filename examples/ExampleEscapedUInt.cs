@@ -16,7 +16,7 @@ namespace Peach.LLM.Examples.Dom
     // bit 6 is the continuation flag, and bit 7 is reserved and must be zero.
     // Encodings are little-endian base-64 groups, use one to three bytes, and
     // must be minimal. This is intentionally not a real protocol type.
-    [DataElement("ExampleEscapedUInt", DataElementTypes.NonDataElements)]
+    [DataElement("ExampleEscapedUInt")]
     [PitParsable("ExampleEscapedUInt")]
     [Parameter("name", typeof(string), "Element name", "")]
     [Parameter("fieldId", typeof(string), "Element field ID", "")]

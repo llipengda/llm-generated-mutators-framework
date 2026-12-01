@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from threading import RLock
 from typing import Any, Callable, cast
 
 import langchain_core.tools as _langchain_tools
@@ -38,6 +39,8 @@ from core.tool_result import (
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _MAX_SEARCH_FILE_BYTES = 1_000_000
 _MAX_SEARCH_FILES = 2_000
+# Bounded stripes serialize read/modify/replace for the same resolved path.
+_FILE_MUTATION_LOCKS = tuple(RLock() for _ in range(256))
 tool: Any = getattr(_langchain_tools, "tool")
 def _filesystem_error(
     operation: str,
@@ -292,20 +295,21 @@ def _write_file(
             allowed_files=allowed_files,
             operation="Write",
         )
-        safe_path.parent.mkdir(parents=True, exist_ok=True)
+        with _FILE_MUTATION_LOCKS[hash(safe_path) % len(_FILE_MUTATION_LOCKS)]:
+            safe_path.parent.mkdir(parents=True, exist_ok=True)
 
-        with safe_path.open("w", encoding="utf-8") as f:
-            f.write(content)
+            with safe_path.open("w", encoding="utf-8") as f:
+                f.write(content)
 
-        response = tool_success(
-            "file_written",
-            f"Content written to {filepath}.",
-            FileWriteData(
-                path=str(safe_path),
-                bytes_written=len(content.encode("utf-8")),
-            ),
-        )
-        return response
+            response = tool_success(
+                "file_written",
+                f"Content written to {filepath}.",
+                FileWriteData(
+                    path=str(safe_path),
+                    bytes_written=len(content.encode("utf-8")),
+                ),
+            )
+            return response
 
     except Exception as error:
         return _filesystem_error("write", filepath, error)
@@ -329,69 +333,70 @@ def _apply_exact_patch(
             allowed_files=allowed_files,
             operation="Patch",
         )
-        if not safe_path.is_file():
-            return tool_error(
-                "not_file",
-                f"Cannot patch missing or non-file path {filepath}.",
-            )
-        if not old_text:
-            return tool_error("invalid_patch", "old_text must not be empty.")
+        with _FILE_MUTATION_LOCKS[hash(safe_path) % len(_FILE_MUTATION_LOCKS)]:
+            if not safe_path.is_file():
+                return tool_error(
+                    "not_file",
+                    f"Cannot patch missing or non-file path {filepath}.",
+                )
+            if not old_text:
+                return tool_error("invalid_patch", "old_text must not be empty.")
 
-        content = safe_path.read_text(encoding="utf-8")
-        current_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
-        if expected_sha256 and expected_sha256.lower() != current_sha256:
-            return tool_error(
-                "hash_mismatch",
-                f"{filepath} changed since it was read: expected SHA-256 "
-                f"{expected_sha256}, current SHA-256 {current_sha256}. Read it "
-                "again before patching.",
-            )
+            content = safe_path.read_text(encoding="utf-8")
+            current_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
+            if expected_sha256 and expected_sha256.lower() != current_sha256:
+                return tool_error(
+                    "hash_mismatch",
+                    f"{filepath} changed since it was read: expected SHA-256 "
+                    f"{expected_sha256}, current SHA-256 {current_sha256}. Read it "
+                    "again before patching.",
+                )
 
-        occurrences = content.count(old_text)
-        if occurrences == 0:
-            return tool_error(
-                "patch_context_not_found",
-                f"Patch context was not found in {filepath}.",
-            )
-        if occurrences > 1:
-            return tool_error(
-                "ambiguous_patch_context",
-                f"Patch context occurs {occurrences} times in {filepath}.",
-            )
+            occurrences = content.count(old_text)
+            if occurrences == 0:
+                return tool_error(
+                    "patch_context_not_found",
+                    f"Patch context was not found in {filepath}.",
+                )
+            if occurrences > 1:
+                return tool_error(
+                    "ambiguous_patch_context",
+                    f"Patch context occurs {occurrences} times in {filepath}.",
+                )
 
-        patched = content.replace(old_text, new_text, 1)
-        if patched == content:
-            return tool_error(
-                "no_change",
-                f"Patch would not change {filepath}.",
+            patched = content.replace(old_text, new_text, 1)
+            if patched == content:
+                return tool_error(
+                    "no_change",
+                    f"Patch would not change {filepath}.",
+                )
+
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=safe_path.parent,
+                prefix=f".{safe_path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary:
+                temporary.write(patched)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+                temporary_path = Path(temporary.name)
+
+            temporary_path.chmod(safe_path.stat().st_mode & 0o7777)
+            os.replace(temporary_path, safe_path)
+            temporary_path = None
+            new_sha256 = hashlib.sha256(patched.encode("utf-8")).hexdigest()
+            return tool_success(
+                "patch_applied",
+                f"Patch applied to {filepath}.",
+                PatchData(
+                    path=str(safe_path),
+                    previous_sha256=current_sha256,
+                    sha256=new_sha256,
+                ),
             )
-
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=safe_path.parent,
-            prefix=f".{safe_path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as temporary:
-            temporary.write(patched)
-            temporary.flush()
-            os.fsync(temporary.fileno())
-            temporary_path = Path(temporary.name)
-
-        temporary_path.chmod(safe_path.stat().st_mode & 0o7777)
-        os.replace(temporary_path, safe_path)
-        temporary_path = None
-        new_sha256 = hashlib.sha256(patched.encode("utf-8")).hexdigest()
-        return tool_success(
-            "patch_applied",
-            f"Patch applied to {filepath}.",
-            PatchData(
-                path=str(safe_path),
-                previous_sha256=current_sha256,
-                sha256=new_sha256,
-            ),
-        )
     except (OSError, UnicodeError, ValueError, PermissionError) as error:
         return _filesystem_error("patch", filepath, error)
     finally:

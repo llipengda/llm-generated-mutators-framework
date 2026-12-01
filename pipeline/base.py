@@ -20,6 +20,7 @@ from core.config import (
     warn_if_rfc_missing,
 )
 from core.rag import build_retriever
+from core.rfc_cache import QueryCachedRetriever
 from core.ui import ask_after_fix_failure, ask_before_step, ask_completed_pipeline, ask_for_hint, ask_resume_state, ask_wait_for_fix, run_agent_step, UI
 
 from langchain_core.runnables import RunnableConfig
@@ -97,7 +98,7 @@ class BasePipeline:
             self.resumed_from_saved_state = False
 
         self.seed_dir = os.path.abspath(seed_dir)
-        self.retriever = retriever
+        self.retriever = QueryCachedRetriever(delegate=retriever)
         self.config = config
         self.state = state
         self._state_lock = threading.Lock()

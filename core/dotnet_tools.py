@@ -2,7 +2,8 @@ import importlib
 import os
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
+from collections.abc import Sequence
 
 from prompts import tools as tools_prompts
 from core.peach_sdk import compile_csharp, peach_sdk_dir
@@ -25,6 +26,50 @@ from core.tool_result import (
 
 BindingFlags: Any = _reflection.BindingFlags
 MemberTypes: Any = _reflection.MemberTypes
+
+
+class ElementRegistration(TypedDict):
+    data_element_names: list[str]
+    pit_parsable_names: list[str]
+
+
+class PluginMetadata(TypedDict):
+    assembly_markers: int
+    elements: dict[str, ElementRegistration]
+
+
+def compiled_plugin_metadata(path: Path) -> PluginMetadata:
+    """Read actual attribute metadata without instantiating attribute classes.
+
+    Loading bytes, not a filename, avoids stale assembly metadata after rebuilds.
+    Keep the untyped pythonnet reflection boundary inside this module.
+    """
+    assembly = _reflection.Assembly.Load(path.read_bytes())
+    markers = sum(str(item.AttributeType.FullName) == "Peach.Core.PluginAssemblyAttribute"
+                  for item in assembly.GetCustomAttributesData())
+    elements: dict[str, ElementRegistration] = {}
+    for element in assembly.GetExportedTypes():
+        registration: ElementRegistration = {"data_element_names": [], "pit_parsable_names": []}
+        for attribute in element.GetCustomAttributesData():
+            name = str(attribute.AttributeType.FullName)
+            if name not in {"Peach.Core.Dom.DataElementAttribute", "Peach.Core.PitParsableAttribute"}:
+                continue
+            arguments = list(attribute.ConstructorArguments)
+            if arguments:
+                key = "data_element_names" if name.endswith("DataElementAttribute") else "pit_parsable_names"
+                registration[key].append(str(arguments[0].Value))
+        elements[str(element.FullName).replace("+", ".")] = registration
+    return {"assembly_markers": markers, "elements": elements}
+
+
+def validate_custom_plugin(path: Path, expected: Sequence[dict[str, str]]) -> None:
+    metadata = compiled_plugin_metadata(path)
+    if metadata["assembly_markers"] != 1:
+        raise RuntimeError("custom DataElement assembly must contain exactly one PluginAssembly marker")
+    for item in expected:
+        registration = metadata["elements"].get(item["class_name"])
+        if registration is None or item["element_name"] not in registration["data_element_names"] or item["element_name"] not in registration["pit_parsable_names"]:
+            raise RuntimeError(f"custom DataElement {item['element_name']} is missing matching plugin attributes on {item['class_name']}")
 
 
 class MultiAssemblyInspector:

@@ -16,6 +16,38 @@ from prompts import discovery, mutators
 
 
 class PeachSdkTests(unittest.TestCase):
+    def test_plugin_registration_uses_real_attributes_and_fresh_rebuilt_metadata(self) -> None:
+        if shutil.which("dotnet") is None or not (peach_sdk_dir() / "Peach.Core.dll").is_file():
+            self.skipTest("Run ./setup.sh to install the SDK")
+        from core.dotnet_tools import compiled_plugin_metadata, validate_custom_plugin
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "Plugin.cs"
+            output = Path(directory) / "Plugin.dll"
+            declarations = '''using Peach.Core;
+using Peach.Core.Dom;
+// Never duplicate [assembly: PluginAssembly] in each source file.
+namespace Probe {
+    [Peach.Core.Dom.DataElementAttribute("Registered")]
+    [Peach.Core.PitParsableAttribute("Registered")]
+    public class Demo : Number {
+        public const string Example = "[assembly: PluginAssembly]";
+    }
+}
+'''
+            source.write_text(declarations.replace("namespace Probe", "[assembly: Peach.Core.PluginAssemblyAttribute]\nnamespace Probe"))
+            result = compile_csharp([source], output)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(compiled_plugin_metadata(output)["assembly_markers"], 1)
+            validate_custom_plugin(output, [{"class_name": "Probe.Demo", "element_name": "Registered"}])
+            with self.assertRaisesRegex(RuntimeError, "missing matching plugin attributes"):
+                validate_custom_plugin(output, [{"class_name": "Probe.Demo", "element_name": "Wrong"}])
+            source.write_text(declarations)
+            result = compile_csharp([source], output)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(compiled_plugin_metadata(output)["assembly_markers"], 0)
+            with self.assertRaisesRegex(RuntimeError, "exactly one"):
+                validate_custom_plugin(output, [])
+
     def test_default_install_is_absolute_repository_path(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(peach_sdk_dir(), Path(__file__).resolve().parents[1] / "peach" / "sdk")

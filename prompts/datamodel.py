@@ -137,6 +137,22 @@ proposing any repair.
    merely to limit the issue count. Use RFC_Search only when a
    wire-format fact must be confirmed.
 
+Classify each issue with `error_type`:
+- `datamodel`: an editable DSL declaration or missing packet contract is wrong.
+- `custom_data_element`: the generated C# implementation of a custom DataElement
+  causes the failure. Read the relevant sources under
+  "./llm/peach/{protocol_lower}/DataElements/", its manifest.json,
+  "./llm/peach/{protocol_lower}/data_type_analysis.json", and the SDK reference
+  "./agent-reference/llm-peach-sdk.md". Search_Class may clarify SDK APIs.
+  Include concrete log evidence and identify the responsible C# declaration
+  (such as a registration attribute) or method. A large
+  number of failing seeds alone does not establish a custom implementation bug.
+  Custom types may represent numbers, text, bytes, or other supported values;
+  do not assume a numeric default, a size relation, or inheritance from Number.
+  Compare DSL bindings against the confirmed registered type names. Do not
+  rename a correctly bound ExtendedType to work around faulty C# behavior.
+  SDK/framework source is not editable through this error category.
+
 A root cause may be that Step 1 omitted an RFC-defined packet type which
 is present in the validation corpus. Diagnose this only when the converted
 report shows that no existing packet branch can represent the packet and
@@ -169,6 +185,7 @@ strings in the configured language, to
   "status": "ok",
   "summary": "One-sentence conclusion",
   "issues": [{{
+    "error_type": "datamodel | custom_data_element",
     "action": "modify_existing | add_packet_type",
     "packet_type": null,
     "locations": [{{
@@ -184,7 +201,13 @@ strings in the configured language, to
 
 Each issue must contain one or more entries in `locations`. Include every
 declaration that must change to fix that root cause, even when those
-declarations are in different editable DSL modules. Do not emit
+declarations are in different editable files. For `custom_data_element`, use
+action `modify_existing` and replace the DSL location fields with
+`source_file` (the existing project-relative DataElements/*.cs path),
+`source_line`, and `class_name`. Only list C# files that actually need edits.
+Do not put C# paths in `dsl_file`. Diagnose independent DSL causes separately;
+the host repairs custom types first and re-verifies before applying DSL fixes.
+Do not emit
 `pit_path`.
 
 Write no other file. After Write_File succeeds, your final response may
@@ -368,6 +391,8 @@ def repair(
 Repair the current {protocol_name} Peach DSL from the completed
 diagnosis report. You may add a packet type only when an issue explicitly
 uses action `add_packet_type`.
+Handle only `error_type=datamodel` (or legacy issues without error_type).
+The host routes custom_data_element issues to a separate C# repair agent.
 
 **FIRST ACTION**: Use "Read_File" to read
 "./agent-reference/peach-dsl.md" completely.
@@ -459,3 +484,31 @@ Validate_Peach_DSL_Module after writing, repair at most three times,
 and finish only after PASS. Never write XML.
 """,
     )
+
+
+def custom_data_element_repair(
+    *, protocol_name: str, diagnosis_path: str | Path,
+    source_files: tuple[Path, ...],
+) -> str:
+    files = "\n".join(f"- {path}" for path in source_files)
+    return f"""Repair the diagnosed custom DataElement implementation for {protocol_name}.
+Read {diagnosis_path}. Consult ./agent-reference/llm-peach-sdk.md when available.
+The diagnosis is the sole failure evidence; apply its issues without expanding
+into another diagnosis. Read the related custom source, type analysis and
+manifest as needed. Search_Class provides the actual SDK interface.
+
+Only these diagnosed C# source files are writable:
+{files}
+
+Preserve the confirmed wire-format behavior, element registration names, class
+names, namespace and DSL interface. When repairing a DataElement registration,
+use [DataElement("...")] with the existing element_name as its sole argument.
+Correct the general implementation rule,
+never special-case seed bytes or relax parsing to hide a failure. Do not edit
+DSL, manifests, generated XML, SDK or framework code. The custom type need not
+be numeric; honor its actual contract without inventing default-value or
+length-relation requirements. Do not rewrite already-correct code unnecessarily.
+Use exact patches for local corrections. The host compiles the complete custom
+plugin, validates its registrations, and reruns the existing DataModel tests.
+If host compilation feedback is supplied, fix it within the same source scope.
+"""
