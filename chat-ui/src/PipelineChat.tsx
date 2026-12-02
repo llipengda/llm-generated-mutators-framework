@@ -10,7 +10,7 @@ export interface PipelineChatProps {
   request?: RequestAdapter;
   onSessionCreated?: (sessionId: string) => void;
   onCompleted?: (run: Run) => void;
-  onDataModelChange?: (preview: DataModelPreview | null) => void;
+  onDataModelChange?: (previews: DataModelPreview[]) => void;
   onClose?: () => void;
 }
 interface PendingUpload { id: string; file: File; kind: string; progress: number; error?: string; done?: boolean }
@@ -60,41 +60,56 @@ export function PipelineChat({apiBaseUrl = '/api', sessionId, request, onSession
 
   useEffect(() => {
     setError(''); setSnapshot(undefined); setMessages([]); setArtifact(null); setUploads([]); setText('');
-    callbacks.current.onDataModelChange?.(null);
+    let datamodels: DataModelPreview[] = [];
+    function updateDataModels(previews: DataModelPreview[]) {
+      datamodels = previews;
+      callbacks.current.onDataModelChange?.(previews);
+    }
+    updateDataModels([]);
     const controller = new AbortController();
-    let cursor = 0;
     let stopped = false;
+    function reportCompletion(run: Run | null) {
+      if (run?.status === 'completed' && !completed.current.has(run.id)) { completed.current.add(run.id); callbacks.current.onCompleted?.(run); }
+    }
+    function restore(state: Snapshot) {
+      setSnapshot({run: state.run, attachments: state.attachments});
+      setMessages(state.messages);
+      setArtifact(state.artifact);
+      updateDataModels(state.datamodels);
+      reportCompletion(state.run);
+    }
     function receive(event: ChatEvent) {
-      if (event.event_id <= cursor) return;
-      cursor = event.event_id;
+      if (stopped) return;
+      if (event.type === 'snapshot') restore(event.payload);
       if (event.type === 'message') setMessages(items => upsert(items, event.payload));
       if (event.type === 'message_removed') setMessages(items => items.filter(item => item.id !== event.payload.id));
       if (event.type === 'run') {
         const run = event.payload;
         setSnapshot(value => value && ({...value, run}));
-        if (run.status === 'completed' && !completed.current.has(run.id)) { completed.current.add(run.id); callbacks.current.onCompleted?.(run); }
+        reportCompletion(run);
       }
       if (event.type === 'attachment') setSnapshot(value => value && ({...value, attachments: upsert(value.attachments, event.payload)}));
       if (event.type === 'attachment_deleted') setSnapshot(value => value && ({...value, attachments: value.attachments.filter(a => a.id !== event.payload.id)}));
-      if (event.type === 'datamodel') callbacks.current.onDataModelChange?.(event.payload);
+      if (event.type === 'datamodel') {
+        const preview = event.payload;
+        updateDataModels(preview === null ? [] : datamodels.some(item => item.packet_type === preview.packet_type)
+          ? datamodels.map(item => item.packet_type === preview.packet_type ? preview : item)
+          : [...datamodels, preview]);
+      }
       if (event.type === 'artifact') setArtifact(event.payload);
     }
     async function connect() {
       try {
         const state = await client.json<Snapshot>(client.url(id), {method: 'PUT', signal: controller.signal});
         if (stopped) return;
-        cursor = state.cursor;
         if (state.run?.status === 'completed') completed.current.add(state.run.id);
-        setSnapshot({run: state.run, attachments: state.attachments});
-        setMessages(state.messages);
-        setArtifact(state.artifact);
-        callbacks.current.onDataModelChange?.(state.datamodel);
+        restore(state);
         if (!sessionId) callbacks.current.onSessionCreated?.(id);
       } catch (e) { if (!stopped) setError(String(e)); return; }
       let delay = 500;
       while (!stopped) {
         try {
-          await client.events(id, cursor, controller.signal, event => {receive(event); delay = 500;});
+          await client.events(id, controller.signal, event => {receive(event); delay = 500;});
         } catch { /* Retry stream failures after the backoff below. */ }
         if (stopped) return;
         await new Promise<void>(resolve => {const timer = setTimeout(resolve, delay); controller.signal.addEventListener('abort', () => {clearTimeout(timer); resolve();}, {once: true});});

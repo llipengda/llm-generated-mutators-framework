@@ -108,29 +108,30 @@ test('uploads, converses during execution, reconnects, repairs and downloads art
   const session = await page.evaluate(() => localStorage.getItem('peach-chat-session'));
   const sessionPath = `/api/sessions/${session}`;
   const before = await (await page.request.put(sessionPath)).json();
-  expect(before.datamodel).toBeNull();
+  expect(before.datamodels).toEqual([]);
   await page.getByLabel('消息', {exact: true}).fill('继续');
   await page.getByRole('button', {name: '发送', exact: true}).click();
   await expect(page.getByText('DataModel 生成与校验已完成。请确认结果，点击“继续”后开始生成变异器。', {exact: true})).toBeVisible();
-  const event = await page.evaluate(({path, after}) => new Promise((resolve, reject) => {
-    const stream = new EventSource(`${path}/events?after=${after}`);
-    const timeout = setTimeout(() => {stream.close(); reject(new Error('DataModel SSE event missing'));}, 5000);
-    const previews: {xml: string; validated: boolean}[] = [];
+  const event = await page.evaluate(path => new Promise((resolve, reject) => {
+    const stream = new EventSource(`${path}/events`);
+    const timeout = setTimeout(() => {stream.close(); reject(new Error('Session snapshot missing'));}, 5000);
     stream.onmessage = message => {
-      const data = JSON.parse(message.data);
-      if (data.type !== 'datamodel' || !data.payload) return;
-      previews.push(data.payload);
-      if (data.payload.validated) {
-        clearTimeout(timeout);
-        stream.close();
-        resolve(previews);
-      }
+      clearTimeout(timeout);
+      stream.close();
+      resolve({data: JSON.parse(message.data), lastEventId: message.lastEventId});
     };
-  }), {path: sessionPath, after: before.cursor});
+  }), sessionPath);
   const restored = await (await page.request.put(sessionPath)).json();
-  expect(event).toEqual([{xml: '<Peach/>', validated: false}, {xml: '<Peach/>', validated: true}]);
-  expect(restored.datamodel).toEqual({xml: '<Peach/>', validated: true});
-  await expect(page.getByRole('textbox', {name: 'DataModel XML'})).toHaveValue('<Peach/>');
+  expect(restored.datamodels).toEqual([
+    {packet_type: 'CONNECT', xml: expect.stringContaining('<DataModel'), validated: true},
+    {packet_type: 'CONNACK', xml: expect.stringContaining('<DataModel'), validated: true},
+  ]);
+  expect(event).toMatchObject({data: {type: 'snapshot', payload: {datamodels: restored.datamodels}}, lastEventId: ''});
+  const packetSelector = page.getByRole('combobox', {name: 'DataModel 消息类型'});
+  await expect(packetSelector).toHaveValue('CONNECT');
+  await expect(page.getByRole('textbox', {name: 'DataModel XML'})).toHaveValue(restored.datamodels[0].xml);
+  await packetSelector.selectOption('CONNACK');
+  await expect(page.getByRole('textbox', {name: 'DataModel XML'})).toHaveValue(restored.datamodels[1].xml);
   await expect(page.getByRole('textbox', {name: 'DataModel XML'})).toHaveAttribute('readonly', '');
   await page.getByRole('button', {name: '继续', exact: true}).click();
   await expect(page.getByText(/产物已准备好/)).toBeVisible();

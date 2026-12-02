@@ -138,16 +138,10 @@ def create_app(data_root: Path | None = None, *, responder: Responder | None = N
         return FileResponse(path, filename=Path(str(record['name'])).name, media_type='application/zip')
 
     @app.get(prefix + '/sessions/{session_id}/events')
-    async def events(request: Request, session: str = Depends(existing), after: int = 0):
-        try:
-            cursor = max(after, int(request.headers.get('last-event-id', '0')))
-        except ValueError:
-            raise HTTPException(400, 'Invalid event cursor') from None
-        if cursor < 0:
-            raise HTTPException(400, 'Invalid event cursor')
-
+    async def events(request: Request, session: str = Depends(existing)):
         async def stream():
-            nonlocal cursor
+            state, cursor = await asyncio.to_thread(wire.stream_snapshot, store, session)
+            yield f'data: {json.dumps({"type": "snapshot", "payload": state}, ensure_ascii=False)}\n\n'
             idle = 0
             while not await request.is_disconnected():
                 batch = await asyncio.to_thread(store.events, session, cursor)
@@ -155,7 +149,7 @@ def create_app(data_root: Path | None = None, *, responder: Responder | None = N
                     cursor = int(str(event['event_id']))
                     payload = wire.event(event)
                     if payload is not None:
-                        yield f'id: {cursor}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n'
+                        yield f'data: {json.dumps(payload, ensure_ascii=False)}\n\n'
                 if batch:
                     idle = 0
                     continue

@@ -5,7 +5,7 @@ from contextlib import nullcontext
 
 from core.rfc_cache import QueryCachedRetriever
 from core.log import run_logged_task
-from core.interaction import report_progress
+from core.interaction import get_interaction, report_progress
 import json
 from pathlib import Path
 import subprocess
@@ -244,6 +244,8 @@ class DatamodelGenerationSteps(PeachStepMixin):
             if not family_path.is_file():
                 raise RuntimeError(f"family DSL was not generated: {family_path}")
             validate_dsl_dependencies(family_path)
+            if (port := get_interaction()) is not None:
+                port.emit('datamodel_family', {'family_id': str(group['id'])})
             return family_path
 
         workers = max(1, env_int("LLM_PEACH_DATAMODEL_WORKERS", 12))
@@ -270,6 +272,8 @@ class DatamodelGenerationSteps(PeachStepMixin):
             component_name = f"DSL family {group['id']}"
             if not self._reuse_existing_dsl_component(family_path, component_name):
                 pending_families.append((group, index))
+            elif (port := get_interaction()) is not None:
+                port.emit('datamodel_family', {'family_id': str(group['id'])})
 
         total = len(manifest['packet_groups'])
         completed = total - len(pending_families)
@@ -330,6 +334,8 @@ class DatamodelGenerationSteps(PeachStepMixin):
                 )
                 if xsd_result.get("ok", False):
                     UI.success(f"DSL compiled to {output_path}")
+                    if (port := get_interaction()) is not None:
+                        port.emit('datamodel_compiled', {})
                     return manifest
                 error = xsd_result.get("message", str(xsd_result))
                 UI.error(f"Compiled Peach XML validation failed:\n{error}")

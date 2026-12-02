@@ -107,7 +107,10 @@ import '@peach/pipeline-chat/style.css';
 ```
 
 The component fills its container. The host supplies the TestSec test case ID
-and can display the latest XML and validation status via `onDataModelChange`.
+and can display XML and validation status for each packet type via
+`onDataModelChange`. The callback receives the complete current array of
+`{packet_type: string, xml: string, validated: boolean}` entries, or `[]` when
+there are no previews. The demo lets the user select a packet type to inspect.
 Closing the view cancels browser connections and uploads. Use the stop button
 to cancel an active worker. Native uploads report byte progress through XHR.
 A custom `request(input, init)` adapter can integrate the host's transport.
@@ -116,16 +119,26 @@ A custom `request(input, init)` adapter can integrate the host's transport.
 
 The [TestSec API reference](chat-api.md) lists the nine operations under `/api`.
 `PUT /api/sessions/{id}` opens or creates the case session and returns the state
-needed to reconnect. SSE retains cumulative message text and uses the frame
-`id` as its replay cursor.
+of the conversation. Each SSE connection, including a reconnect, starts with a
+`snapshot` event containing the complete current state. The client replaces its
+state with this snapshot, then applies subsequent updates. Events use JSON in
+the frame's `data` field and retain cumulative message text. Reconnection
+restores current state instead of replaying intermediate events from the outage.
 
 Messages contain text. The assistant uses files uploaded to the session.
 The Continue button sends “继续” as a text message, and the agent handles
 confirmation and resumption. Stop and attachment removal use their own routes.
 
-DataModel XML is read-only in the Web module. SSE publishes the initial XML when
-generation finishes and publishes it again with validation status after a
-successful check. When re-execution invalidates the preview, SSE clears it.
+DataModel XML is read-only in the Web module. SSE publishes a `datamodel` event
+as each packet type's XML becomes available, without waiting for all types to
+finish. Each payload contains `packet_type`,
+`xml` and `validated`; the XML includes the packet's required shared model
+dependencies. The client adds or replaces the entry with that `packet_type`
+while retaining other entries. Model changes and repairs update the affected previews;
+`validated` becomes true when the complete DataModel validation stage succeeds.
+Session snapshots carry all available previews in `datamodels`, an empty array
+before generation. When re-execution invalidates the previews, a `datamodel`
+event with a null payload clears the collection.
 The latest successful ZIP contains the combined protocol DLL and `datamodel.xml`.
 
 Model credentials are stored in the server-owned `models.sqlite3` file with

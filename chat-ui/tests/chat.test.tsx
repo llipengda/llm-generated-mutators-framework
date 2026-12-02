@@ -2,22 +2,32 @@ import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/
 import {describe, expect, it, vi} from 'vitest';
 import {useState} from 'react';
 import {PipelineChat} from '../src/PipelineChat';
-import type {ChatEvent, RequestAdapter} from '../src/client';
+import type {ChatEvent, RequestAdapter, Snapshot} from '../src/client';
 
-const state = {cursor: 0, run: null, attachments: [], datamodel: null, artifact: null};
+const state = {run: null, attachments: [], datamodels: [], artifact: null};
 function backend(snapshot: object = state, messages: object[] = [], models = [{name: 'Fixture'}]) {
   let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let current = {...snapshot, messages} as Snapshot;
+  const frame = (data: ChatEvent) => new TextEncoder().encode(`data: ${JSON.stringify(data)}\n\n`);
   const sent: {url: string; init?: RequestInit}[] = [];
   const request = vi.fn<RequestAdapter>(async (url, init) => {
     const path = String(url); sent.push({url: path, init});
     if (path.endsWith('/models')) return Response.json(models);
-    if (path.includes('/events?')) return new Response(new ReadableStream({start(controller) {stream = controller; init?.signal?.addEventListener('abort', () => controller.close(), {once: true});}}));
+    if (path.endsWith('/events')) return new Response(new ReadableStream({start(controller) {
+      stream = controller;
+      controller.enqueue(frame({type: 'snapshot', payload: current}));
+      init?.signal?.addEventListener('abort', () => {if (stream === controller) {stream = undefined; controller.close();}}, {once: true});
+    }}));
     if (path.endsWith('/messages') && init?.method === 'POST') return Response.json({id: 'u'});
     if (path.endsWith('/stop') || init?.method === 'DELETE') return new Response(null, {status: 204});
     if (path.endsWith('/attachments') && init?.method === 'POST') return Response.json({id: 'a', name: 'spec.txt', kind: 'spec'});
-    return Response.json({...snapshot, messages});
+    return Response.json(current);
   });
-  return {request, sent, emit({event_id, ...data}: ChatEvent) {stream?.enqueue(new TextEncoder().encode(`id: ${event_id}\ndata: ${JSON.stringify(data)}\n\n`));}};
+  return {
+    request, sent,
+    emit(data: ChatEvent) {stream?.enqueue(frame(data));},
+    reconnect(snapshot: Snapshot) {current = snapshot; stream?.close(); stream = undefined;},
+  };
 }
 
 describe('PipelineChat', () => {
@@ -43,11 +53,11 @@ describe('PipelineChat', () => {
     render(<PipelineChat sessionId="s" request={api.request}/>);
     expect(await screen.findByLabelText('当前小步骤进度')).toHaveTextContent('35%');
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
-    await act(async () => api.emit({event_id: 1, type: 'run', payload: {...run, progress: 70}}));
+    await act(async () => api.emit({type: 'run', payload: {...run, progress: 70}}));
     expect(screen.getByText('70%')).toBeInTheDocument();
-    await act(async () => api.emit({event_id: 2, type: 'run', payload: {...run, activity: '正在检查模型…', progress: 10}}));
+    await act(async () => api.emit({type: 'run', payload: {...run, activity: '正在检查模型…', progress: 10}}));
     expect(screen.getByLabelText('当前小步骤进度')).toHaveTextContent('10%');
-    await act(async () => api.emit({event_id: 3, type: 'run', payload: {...run, status: 'waiting_input'}}));
+    await act(async () => api.emit({type: 'run', payload: {...run, status: 'waiting_input'}}));
     expect(screen.queryByLabelText('当前小步骤进度')).not.toBeInTheDocument();
   });
 
@@ -58,12 +68,12 @@ describe('PipelineChat', () => {
     await screen.findByText(run.activity);
     expect(screen.queryByRole('button', {name: '继续'})).not.toBeInTheDocument();
     const summary = {id: 'summary', role: 'assistant', summary: true, status: 'running', text: '识别出 CONNECT、PUBLISH。'};
-    await act(async () => api.emit({event_id: 1, type: 'message', payload: summary}));
+    await act(async () => api.emit({type: 'message', payload: summary}));
     expect(screen.queryByText(run.activity)).not.toBeInTheDocument();
     expect(screen.getByText(summary.text)).toBeInTheDocument();
     await act(async () => {
-      api.emit({event_id: 2, type: 'message', payload: {...summary, status: 'completed'}});
-      api.emit({event_id: 3, type: 'run', payload: {...run, status: 'waiting_input', activity: ''}});
+      api.emit({type: 'message', payload: {...summary, status: 'completed'}});
+      api.emit({type: 'run', payload: {...run, status: 'waiting_input', activity: ''}});
     });
     expect(screen.getByRole('button', {name: '继续'}).closest('.pc-suggestions')).toBeInTheDocument();
     expect(screen.queryByLabelText('待回答问题')).not.toBeInTheDocument();
@@ -120,7 +130,7 @@ describe('PipelineChat', () => {
     const {container} = render(<PipelineChat sessionId="s" request={api.request}/>);
     await screen.findByText('**用户原文**');
     await act(async () => {
-      api.emit({event_id: 1, type: 'message', payload: {...partial, status: 'completed', text: [
+      api.emit({type: 'message', payload: {...partial, status: 'completed', text: [
         '## 数据包', '**原始数据**', '- 单条报文\n- 报文序列',
         '```text\n01 05 00\n```', '| 字段 | 值 |\n| --- | --- |\n| 类型 | 01 |',
         '[规范](https://example.com/spec)', '[危险链接](javascript:alert%281%29)',
@@ -145,26 +155,26 @@ describe('PipelineChat', () => {
     await screen.findByText('支持');
     expect(screen.getByText('正在回复…')).toBeInTheDocument();
     await act(async () => {
-      api.emit({event_id: 1, type: 'message', payload: {...partial, text: '支持多个 .raw'}});
+      api.emit({type: 'message', payload: {...partial, text: '支持多个 .raw'}});
     });
     expect(screen.queryByText('支持')).not.toBeInTheDocument();
     expect(screen.getByText('支持多个 .raw')).toBeInTheDocument();
     await act(async () => {
-      api.emit({event_id: 2, type: 'message', payload: {...partial, text: '支持多个 .raw 数据包。', status: 'completed'}});
-      api.emit({event_id: 2, type: 'message', payload: {...partial, text: '支持多个 .raw 数据包。', status: 'completed'}});
+      api.emit({type: 'message', payload: {...partial, text: '支持多个 .raw 数据包。', status: 'completed'}});
+      api.emit({type: 'message', payload: {...partial, text: '支持多个 .raw 数据包。', status: 'completed'}});
     });
     expect(screen.getAllByText('支持多个 .raw 数据包。')).toHaveLength(1);
     expect(screen.queryByText('正在回复…')).not.toBeInTheDocument();
   });
 
-  it('updates a step in place while preserving user messages and deduplicating replay', async () => {
+  it('updates a step in place while preserving user messages and updating repeated messages', async () => {
     const api = backend(state, [{id: 'u1', role: 'user', text: '解释这个步骤'}]);
     render(<PipelineChat sessionId="s" request={api.request}/>);
     await screen.findByText('解释这个步骤');
     await act(async () => {
-      api.emit({event_id: 1, type: 'message', payload: {id: 'step1', role: 'assistant', summary: true, status: 'running', text: '处理中'}});
-      api.emit({event_id: 2, type: 'message', payload: {id: 'step1', role: 'assistant', summary: true, status: 'completed', text: '完成'}});
-      api.emit({event_id: 2, type: 'message', payload: {id: 'step1', role: 'assistant', summary: true, status: 'completed', text: '完成'}});
+      api.emit({type: 'message', payload: {id: 'step1', role: 'assistant', summary: true, status: 'running', text: '处理中'}});
+      api.emit({type: 'message', payload: {id: 'step1', role: 'assistant', summary: true, status: 'completed', text: '完成'}});
+      api.emit({type: 'message', payload: {id: 'step1', role: 'assistant', summary: true, status: 'completed', text: '完成'}});
     });
     expect(screen.getAllByText('完成')).toHaveLength(1);
     expect(screen.getByText('解释这个步骤')).toBeInTheDocument();
@@ -197,16 +207,24 @@ describe('PipelineChat', () => {
     expect(body).toEqual({text: '请解释规范', name: 'Fixture'});
   });
 
-  it('restores the read-only preview and applies validation and invalidation events', async () => {
-    const xml = '<Peach/>';
-    const api = backend({...state, datamodel: {xml, validated: false}});
+  it('keeps each packet preview when other families arrive or a packet is repaired', async () => {
+    const connect = {packet_type: 'CONNECT', xml: '<DataModel name="Connect"/>', validated: false};
+    const connack = {packet_type: 'CONNACK', xml: '<DataModel name="Connack"/>', validated: false};
+    const api = backend({...state, datamodels: [connect]});
     const preview = vi.fn();
     render(<PipelineChat sessionId="s" request={api.request} onDataModelChange={preview}/>);
-    await waitFor(() => expect(preview).toHaveBeenLastCalledWith({xml, validated: false}));
-    await act(async () => api.emit({event_id: 1, type: 'datamodel', payload: {xml, validated: true}}));
-    expect(preview).toHaveBeenLastCalledWith({xml, validated: true});
-    await act(async () => api.emit({event_id: 2, type: 'datamodel', payload: null}));
-    expect(preview).toHaveBeenLastCalledWith(null);
+    await waitFor(() => expect(preview).toHaveBeenLastCalledWith([connect]));
+    await act(async () => api.emit({type: 'datamodel', payload: connack}));
+    expect(preview).toHaveBeenLastCalledWith([connect, connack]);
+    const repaired = {...connect, xml: '<DataModel name="Connect"><Number name="kind"/></DataModel>', validated: true};
+    await act(async () => api.emit({type: 'datamodel', payload: repaired}));
+    expect(preview).toHaveBeenLastCalledWith([repaired, connack]);
+    await act(async () => api.emit({type: 'datamodel', payload: null}));
+    expect(preview).toHaveBeenLastCalledWith([]);
+    await act(async () => api.emit({type: 'datamodel', payload: connack}));
+    expect(preview).toHaveBeenLastCalledWith([connack]);
+    await act(async () => api.emit({type: 'snapshot', payload: {...state, messages: []}}));
+    expect(preview).toHaveBeenLastCalledWith([]);
   });
 
   it('keeps the session loaded when the host adopts the newly created ID', async () => {
@@ -227,14 +245,68 @@ describe('PipelineChat', () => {
     expect(api.sent.some(s => s.url.endsWith('/stop'))).toBe(false);
   });
 
-  it('reports completion once despite replay', async () => {
+  it('reports completion once for repeated status updates', async () => {
     const api = backend(); const complete = vi.fn();
     render(<PipelineChat sessionId="s" request={api.request} onCompleted={complete}/>);
     await waitFor(() => expect(screen.getByLabelText('上传规范')).not.toBeDisabled());
     await act(async () => {
-      api.emit({event_id: 1, type: 'run', payload: {id: 'r', protocol: 'mqtt', status: 'completed'}});
-      api.emit({event_id: 2, type: 'run', payload: {id: 'r', protocol: 'mqtt', status: 'completed'}});
+      api.emit({type: 'run', payload: {id: 'r', protocol: 'mqtt', status: 'completed'}});
+      api.emit({type: 'run', payload: {id: 'r', protocol: 'mqtt', status: 'completed'}});
     });
     expect(complete).toHaveBeenCalledOnce();
+  });
+
+  it('replaces stale state after reconnecting and reports completion missed while disconnected', async () => {
+    const run = {id: 'r', protocol: 'mqtt', status: 'running', activity: '正在生成模型…'};
+    const api = backend({...state, run, artifact: 'old.zip', datamodels: [{packet_type: 'OLD', xml: '<Old/>', validated: false}],
+      attachments: [{id: 'old', name: 'old.txt', kind: 'spec'}]}, [
+      {id: 'removed', role: 'assistant', text: '过时的消息'},
+      {id: 'answer', role: 'assistant', text: '回复尚未完成', status: 'running'},
+    ]);
+    const complete = vi.fn();
+    const preview = vi.fn();
+    render(<PipelineChat sessionId="s" request={api.request} onCompleted={complete} onDataModelChange={preview}/>);
+    await screen.findByText('过时的消息');
+    expect(screen.getByText('old.zip')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('消息'), {target: {value: '保留未发送草稿'}});
+    const restored: Snapshot = {...state, run: {...run, status: 'completed'},
+      messages: [{id: 'answer', role: 'assistant', text: '完整回复', status: 'completed'}],
+      datamodels: [
+        {packet_type: 'CONNECT', xml: '<Connect/>', validated: true},
+        {packet_type: 'CONNACK', xml: '<Connack/>', validated: true},
+      ],
+      attachments: [{id: 'new', name: 'new.raw', kind: 'seed'}]};
+    await act(async () => api.reconnect(restored));
+    await screen.findByText('完整回复');
+    expect(screen.queryByText('过时的消息')).not.toBeInTheDocument();
+    expect(screen.queryByText('回复尚未完成')).not.toBeInTheDocument();
+    expect(screen.queryByText('规范 · old.txt')).not.toBeInTheDocument();
+    expect(screen.getByText('数据包 · new.raw')).toBeInTheDocument();
+    expect(screen.queryByText('old.zip')).not.toBeInTheDocument();
+    expect(screen.queryByText(run.activity)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('消息')).toHaveValue('保留未发送草稿');
+    expect(preview).toHaveBeenLastCalledWith(restored.datamodels);
+    const updated = {...restored.datamodels[0], xml: '<Connect revision="2"/>'};
+    await act(async () => api.emit({type: 'datamodel', payload: updated}));
+    expect(preview).toHaveBeenLastCalledWith([updated, restored.datamodels[1]]);
+    expect(complete).toHaveBeenCalledExactlyOnceWith(restored.run);
+    await act(async () => api.emit({type: 'run', payload: restored.run!}));
+    expect(complete).toHaveBeenCalledOnce();
+    const connections = api.sent.filter(entry => entry.url.includes('/events'));
+    expect(connections).toHaveLength(2);
+    expect(connections.every(entry => entry.url === '/api/sessions/s/events')).toBe(true);
+    expect(api.sent.filter(entry => entry.init?.method === 'PUT')).toHaveLength(1);
+  });
+
+  it('does not report historical completion on initial snapshots or reconnects', async () => {
+    const snapshot: Snapshot = {...state, messages: [], run: {id: 'r', protocol: 'mqtt', status: 'completed'}};
+    const api = backend(snapshot);
+    const complete = vi.fn();
+    render(<PipelineChat sessionId="s" request={api.request} onCompleted={complete}/>);
+    await waitFor(() => expect(api.sent.filter(entry => entry.url.endsWith('/events'))).toHaveLength(1));
+    expect(complete).not.toHaveBeenCalled();
+    await act(async () => api.reconnect(snapshot));
+    await waitFor(() => expect(api.sent.filter(entry => entry.url.endsWith('/events'))).toHaveLength(2));
+    expect(complete).not.toHaveBeenCalled();
   });
 });

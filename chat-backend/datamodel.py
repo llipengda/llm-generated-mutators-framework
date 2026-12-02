@@ -1,17 +1,17 @@
 """Read-only XML previews from the Web worker."""
 from __future__ import annotations
 
-from pathlib import Path
 import sqlite3
 
-from chat_backend.store import Record, Store, document
+from core.datamodel_preview import PacketDataModel
+from chat_backend.store import Record, Store, document, objects
 
 
-def latest_datamodel(store: Store, session: str, db: sqlite3.Connection) -> Record | None:
+def latest_datamodels(store: Store, session: str, db: sqlite3.Connection) -> list[Record]:
     try:
-        return store.get('datamodel', session, db)
+        return objects(store.get('datamodel', session, db)['models'])
     except KeyError:
-        return None
+        return []
 
 
 def clear_datamodel(store: Store, session: str, db: sqlite3.Connection) -> None:
@@ -20,10 +20,18 @@ def clear_datamodel(store: Store, session: str, db: sqlite3.Connection) -> None:
         store.event(session, 'datamodel', {}, db)
 
 
-def publish_datamodel(store: Store, run: Record, path: Path, db: sqlite3.Connection, *, validated: bool) -> None:
-    if not path.is_file() or path.is_symlink():
-        return
+def publish_datamodels(store: Store, run: Record, models: list[PacketDataModel], db: sqlite3.Connection,
+                       *, validated: bool, replace: bool = False) -> None:
     session = str(run['session_id'])
-    record = document(id=session, session_id=session, xml=path.read_text(encoding='utf-8'), validated=validated)
-    store.put('datamodel', record, db)
-    store.event(session, 'datamodel', record, db)
+    current = latest_datamodels(store, session, db)
+    if replace and {str(item['packet_type']) for item in current} - {item['packet_type'] for item in models}:
+        clear_datamodel(store, session, db)
+        current = []
+    by_type = {str(item['packet_type']): item for item in current}
+    for model in models:
+        preview = document(packet_type=model['packet_type'], xml=model['xml'], validated=validated)
+        if by_type.get(model['packet_type']) == preview:
+            continue
+        by_type[model['packet_type']] = preview
+        store.put('datamodel', document(id=session, session_id=session, models=list(by_type.values())), db)
+        store.event(session, 'datamodel', preview, db)

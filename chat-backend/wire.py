@@ -5,7 +5,7 @@ from pathlib import PurePosixPath
 from typing import cast
 
 from core.interaction import JSON
-from chat_backend.datamodel import latest_datamodel
+from chat_backend.datamodel import latest_datamodels
 from chat_backend.store import Record, Store
 
 
@@ -37,23 +37,27 @@ def run(item: Record) -> Record:
 
 
 def datamodel_preview(item: Record) -> Record | None:
-    return {'xml': item['xml'], 'validated': item['validated']} if 'xml' in item else None
+    return {key: item[key] for key in ('packet_type', 'xml', 'validated')} if 'xml' in item else None
 
 
 def snapshot(store: Store, session: str) -> Record:
+    return stream_snapshot(store, session)[0]
+
+
+def stream_snapshot(store: Store, session: str) -> tuple[Record, int]:
+    """Read public state and its internal event position in one transaction."""
     with store.transaction() as db:
         cursor = db.execute('SELECT COALESCE(MAX(id),0) FROM events WHERE session_id=?', (session,)).fetchone()[0]
         runs = store.list('run', session, db)
-        datamodel = latest_datamodel(store, session, db)
+        datamodels = latest_datamodels(store, session, db)
         artifacts = store.list('artifact', session, db)
         return {
-            'cursor': cursor,
             'messages': cast(list[JSON], [message(item) for item in store.list('message', session, db) if not item.get('superseded')]),
             'attachments': cast(list[JSON], [attachment(item) for item in store.list('attachment', session, db)]),
             'run': run(runs[-1]) if runs else None,
-            'datamodel': datamodel_preview(datamodel) if datamodel else None,
+            'datamodels': cast(list[JSON], [datamodel_preview(item) for item in datamodels]),
             'artifact': artifact(artifacts[-1]) if artifacts else None,
-        }
+        }, cursor
 
 
 def event(record: Record) -> Record | None:

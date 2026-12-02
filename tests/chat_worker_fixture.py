@@ -5,7 +5,8 @@ import shutil
 import sys
 import time
 
-from core.interaction import PipelineStopped, use_interaction
+from core.interaction import PipelineStopped, get_interaction, use_interaction
+from core.datamodel_dsl import assemble_from_manifest, default_manifest, write_manifest
 from core.log import log_session
 from core.run_lock import ROOT
 from core.state import new_usage_bucket, save_pipeline_state
@@ -30,7 +31,7 @@ def main():
     class FixturePipeline(BasePipeline):
         def __init__(self):
             self.protocol_name = self.protocol_lower = protocol
-            self.state = checkpoint or dict(packet_types=['CONNECT'], data_type_analysis={}, token_usage_total=new_usage_bucket(), token_usage_by_step={}, current_step_index=0)
+            self.state = checkpoint or dict(packet_types=['CONNECT', 'CONNACK'], data_type_analysis={}, token_usage_total=new_usage_bucket(), token_usage_by_step={}, current_step_index=0)
             self.resumed_from_saved_state = checkpoint is not None
         def steps(self):
             return [(f'Step {i+1}: fixture', lambda i=i: self.execute(i)) for i in range(6)]
@@ -40,7 +41,18 @@ def main():
             if index == 5:
                 (output / f'{protocol.upper()}.dll').write_bytes(b'fixture compiled protocol')
             if index == 1:
-                (output / 'datamodel.xml').write_text('<Peach/>')
+                dsl = output / 'datamodel_dsl'
+                dsl.mkdir(exist_ok=True)
+                manifest = default_manifest(protocol, self.state['packet_types'])
+                write_manifest(dsl / 'schema_manifest.json', manifest)
+                (dsl / 'shared_model.py').write_text('from peach_dsl import *\n')
+                for group in manifest['packet_groups']:
+                    source = 'from peach_dsl import *\n' + ''.join(
+                        f"class {model['symbol']}(Schema):\n    kind = Int8()\n" for model in group['packet_models'])
+                    (dsl / f"family_{group['id']}.py").write_text(source)
+                    if port := get_interaction():
+                        port.emit('datamodel_family', {'family_id': group['id']})
+                assemble_from_manifest(protocol, dsl_dir=dsl, output_path=output / 'datamodel.xml')
             if index == 2:
                 UI.run_with_live_output([sys.executable, '-c', 'print("[PASS] 001/001 tests passed.")'])
             if index == 4:

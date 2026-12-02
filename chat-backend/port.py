@@ -3,12 +3,18 @@ from __future__ import annotations
 
 import threading
 import time
+import json
+import logging
+import sqlite3
+import subprocess
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import cast
 
 from core.interaction import JSON, PipelineStopped
+from core.datamodel_preview import compile_family_datamodels, split_packet_datamodels
 from core.run_lock import ROOT
-from chat_backend.datamodel import clear_datamodel, publish_datamodel
+from chat_backend.datamodel import clear_datamodel, publish_datamodels
 from chat_backend.store import document, Record, Store, uid, now, array
 from chat_backend.workflow import CHECKPOINTS, STEP_NAMES, WORKING
 
@@ -45,12 +51,17 @@ class WebInteraction:
 
     def emit(self, kind: str, payload: Record) -> None:
         self.check_cancelled()
+        if kind == 'datamodel_family':
+            self._publish_family(str(payload['family_id']))
+            return
         job: Record | None = None
         with self.lock, self.store.transaction() as db:
             run = self.store.get('run', self.run_id, db)
             if run['status'] not in {'starting', 'running', 'waiting_input'}:
                 raise PipelineStopped()
-            if kind == 'step_start':
+            if kind == 'datamodel_compiled':
+                self._publish_compiled(run, db, validated=False)
+            elif kind == 'step_start':
                 index = int(str(payload['index']))
                 for collection in ('stage', 'message'):
                     for prior in self.store.list(collection, self.session, db):
@@ -105,8 +116,7 @@ class WebInteraction:
                         stage['error'] = payload['error']
                     self.store.put('stage', stage, db)
                     if kind == 'step_end' and stage['step'] in {1, 2}:
-                        path = self.repo / 'llm' / 'peach' / str(run['protocol']) / 'datamodel.xml'
-                        publish_datamodel(self.store, run, path, db, validated=stage['step'] == 2)
+                        self._publish_compiled(run, db, validated=stage['step'] == 2)
                     run.update(activity='正在整理阶段结果…', progress=None, packet_types=stage['packet_types'])
                     self.store.save('run', run, db)
                     job = self._job('summary', {})
@@ -119,6 +129,34 @@ class WebInteraction:
                     self.store.put('stage', stage, db)
         if job:
             self._wait(str(job['id']))
+
+    def _publish_compiled(self, run: Record, db: sqlite3.Connection, *, validated: bool) -> None:
+        output = self.repo / 'llm' / 'peach' / str(run['protocol'])
+        path = output / 'datamodel.xml'
+        manifest = output / 'datamodel_dsl' / 'schema_manifest.json'
+        if path.is_file() and manifest.is_file():
+            models = split_packet_datamodels(path.read_text(encoding='utf-8'),
+                cast(dict[str, object], json.loads(manifest.read_text(encoding='utf-8'))))
+            publish_datamodels(self.store, run, models, db, validated=validated, replace=True)
+
+    def _publish_family(self, family_id: str) -> None:
+        run = self.store.get('run', self.run_id)
+        protocol = str(run['protocol'])
+        directory = self.repo / 'llm' / 'peach' / protocol / 'datamodel_dsl'
+        # Compile before taking the chat transaction so other families can publish
+        # and SSE can keep reading while the compiler works.
+        try:
+            models = compile_family_datamodels(protocol, directory, family_id)
+        except (OSError, ValueError, ET.ParseError, subprocess.TimeoutExpired):
+            # Assembly repair still gets the original DSL and refreshes previews
+            # from the final XML when generation completes.
+            logging.exception('Could not compile DataModel preview for family %s', family_id)
+            return
+        with self.lock, self.store.transaction() as db:
+            run = self.store.get('run', self.run_id, db)
+            if run['status'] not in {'starting', 'running', 'waiting_input'}:
+                raise PipelineStopped()
+            publish_datamodels(self.store, run, models, db, validated=False)
 
     def request_input(self, kind: str, payload: Record) -> JSON:
         self.check_cancelled()

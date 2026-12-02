@@ -3,23 +3,22 @@ export interface Attachment { id: string; name: string; kind: 'spec' | 'seed' }
 export interface Model { name: string }
 export interface Run { id: string; protocol: string; status: string; activity?: string; progress?: number }
 export interface Message { id: string; role: 'user' | 'assistant'; text: string; status?: string; summary?: true }
-export interface DataModelPreview { xml: string; validated: boolean }
+export interface DataModelPreview { packet_type: string; xml: string; validated: boolean }
 export interface Snapshot {
-  cursor: number;
   messages: Message[];
   attachments: Attachment[];
   run: Run | null;
-  datamodel: DataModelPreview | null;
+  datamodels: DataModelPreview[];
   artifact: string | null;
 }
-type EventData =
+export type ChatEvent =
+  | {type: 'snapshot'; payload: Snapshot}
   | {type: 'message'; payload: Message}
   | {type: 'message_removed' | 'attachment_deleted'; payload: {id: string}}
   | {type: 'run'; payload: Run}
   | {type: 'attachment'; payload: Attachment}
   | {type: 'artifact'; payload: string}
   | {type: 'datamodel'; payload: DataModelPreview | null};
-export type ChatEvent = EventData & {event_id: number};
 
 export class ChatClient {
   readonly request: RequestAdapter;
@@ -42,8 +41,8 @@ export class ChatClient {
     return response.status === 204 ? undefined as T : response.json();
   }
   post<T>(url: string, body: unknown) { return this.json<T>(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}); }
-  async events(session: string, after: number, signal: AbortSignal, receive: (event: ChatEvent) => void) {
-    const response = await this.request(this.url(session, `/events?after=${after}`), {signal, credentials: 'same-origin', headers: {Accept: 'text/event-stream'}});
+  async events(session: string, signal: AbortSignal, receive: (event: ChatEvent) => void) {
+    const response = await this.request(this.url(session, '/events'), {signal, credentials: 'same-origin', headers: {Accept: 'text/event-stream'}});
     if (!response.ok || !response.body) throw new Error(`事件连接失败 (${response.status})`);
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -57,9 +56,8 @@ export class ChatClient {
         while ((end = buffer.indexOf('\n\n')) >= 0) {
           const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
           const lines = frame.split('\n');
-          const id = lines.find(line => line.startsWith('id:'))?.slice(3);
           const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
-          if (data && id !== undefined) receive({...JSON.parse(data) as EventData, event_id: Number(id)});
+          if (data) receive(JSON.parse(data) as ChatEvent);
         }
       }
     } finally { reader.releaseLock(); }

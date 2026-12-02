@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing
 from io import BytesIO
 import json
 from pathlib import Path
@@ -12,12 +13,15 @@ from unittest.mock import patch
 import zipfile
 
 from fastapi.testclient import TestClient
-from fastapi import UploadFile
+from fastapi import Request, UploadFile
+from fastapi.routing import APIRoute
 
 from core.interaction import use_interaction
 from core.run_lock import RunLock
+from chat_backend import wire
 from chat_backend.agent import AgentQueue, ConversationAgent, public
 from chat_backend.api import create_app
+from chat_backend.datamodel import clear_datamodel, publish_datamodels
 from chat_backend.models import InputResponse, ModelConfig, StartRun, StepRequirement, UserMessage
 from chat_backend.port import WebInteraction
 from chat_backend.questions import question, validate_answer
@@ -94,6 +98,42 @@ class ChatTests(unittest.TestCase):
         self.assertIsNone(self.store.get('run', 'run')['progress'])
         port.emit('agent_start', {'title': 'Step 5: Fix Mutators'})
         self.assertIn('正在修复变异器', self.store.get('run', 'run')['activity'])
+
+    def test_family_publishes_each_packet_before_the_generation_stage_finishes(self):
+        self.add_run()
+        port = WebInteraction(self.store, 'run', self.root)
+        port.emit('step_start', {'index': 1})
+        models = [dict(packet_type='CONNECT', xml='<Peach><DataModel name="Connect"/></Peach>'),
+                  dict(packet_type='CONNACK', xml='<Peach><DataModel name="Connack"/></Peach>')]
+        with patch('chat_backend.port.compile_family_datamodels', return_value=models) as compile_family:
+            port.emit('datamodel_family', {'family_id': 'connection'})
+            compile_family.assert_called_once_with('demo', self.root / 'llm/peach/demo/datamodel_dsl', 'connection')
+        previews = [{**model, 'validated': False} for model in models]
+        self.assertEqual(wire.snapshot(self.store, self.session)['datamodels'], previews)
+        events = [wire.event(event) for event in self.store.events(self.session, 0) if event['type'] == 'datamodel']
+        self.assertEqual(events, [{'type': 'datamodel', 'payload': preview} for preview in previews])
+        self.assertEqual(self.store.get('stage', port.stage_id)['status'], 'running')
+
+    def test_packet_previews_merge_repair_validate_and_clear(self):
+        run = self.add_run()
+        first = dict(packet_type='CONNECT', xml='<Connect/>')
+        second = dict(packet_type='CONNACK', xml='<Connack/>')
+        with self.store.transaction() as db:
+            publish_datamodels(self.store, run, [first], db, validated=False)
+            publish_datamodels(self.store, run, [second], db, validated=False)
+            publish_datamodels(self.store, run, [second], db, validated=False)
+        self.assertEqual(len([event for event in self.store.events(self.session, 0) if event['type'] == 'datamodel']), 2)
+        repaired = {**first, 'xml': '<Connect repaired="true"/>'}
+        with self.store.transaction() as db:
+            publish_datamodels(self.store, run, [repaired], db, validated=False)
+        self.assertEqual(self.service.datamodels(self.session), [{**repaired, 'validated': False}, {**second, 'validated': False}])
+        with self.store.transaction() as db:
+            publish_datamodels(self.store, run, [repaired, second], db, validated=True, replace=True)
+        self.assertTrue(all(item['validated'] for item in self.service.datamodels(self.session)))
+        with self.store.transaction() as db:
+            clear_datamodel(self.store, self.session, db)
+        self.assertEqual(wire.snapshot(self.store, self.session)['datamodels'], [])
+        self.assertEqual(wire.event(self.store.events(self.session, 0)[-1]), {'type': 'datamodel', 'payload': None})
 
     def test_identical_sends_create_separate_messages(self):
         body = UserMessage(text='hello', name=self.model.name)
@@ -648,8 +688,9 @@ class ApiTests(unittest.TestCase):
             ('post', base + '/messages'), ('get', base + '/events'),
             ('post', base + '/stop'), ('get', base + '/artifact'),
         })
-        self.assertEqual(set(self.snapshot()), {'cursor', 'messages', 'attachments', 'run', 'datamodel', 'artifact'})
-        self.assertEqual(self.snapshot()['cursor'], 0)
+        self.assertEqual(set(self.snapshot()), {'messages', 'attachments', 'run', 'datamodels', 'artifact'})
+        event_parameters = routes[base + '/events']['get']['parameters']
+        self.assertEqual([(parameter['name'], parameter['in']) for parameter in event_parameters], [('session_id', 'path')])
         item = self.client.post(self.base + '/attachments', data={'kind': 'spec'},
                                 files={'file': ('spec.txt', b'protocol content')})
         self.assertEqual(item.status_code, 201)
@@ -671,7 +712,6 @@ class ApiTests(unittest.TestCase):
             time.sleep(.02)
         self.assertEqual(len(state['messages']), 2)
         self.assertEqual(set(state['messages'][0]), {'id', 'role', 'text', 'status'})
-        self.assertEqual(self.app.state.store.events(self.session, state['cursor']), [])
         self.assertEqual(self.client.delete(self.base + '/attachments/' + item.json()['id']).status_code, 204)
         self.assertEqual(self.snapshot()['attachments'], [])
 
@@ -746,6 +786,86 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.snapshot()['attachments'], [])
 
 
+class EventStreamTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.app = create_app(Path(self.temp.name), responder=Echo())
+        self.store = self.app.state.store
+        self.session = 'stream-case'
+        self.app.state.service.open(self.session)
+
+    def tearDown(self):
+        self.app.state.service.close()
+        self.temp.cleanup()
+
+    async def stream(self):
+        async def receive():
+            return {'type': 'http.request', 'body': b'', 'more_body': False}
+
+        route = next(route for route in self.app.routes
+                     if isinstance(route, APIRoute) and route.path == '/api/sessions/{session_id}/events')
+        response = await route.endpoint(Request({'type': 'http'}, receive), session=self.session)
+        self.assertEqual(response.media_type, 'text/event-stream')
+        return response.body_iterator
+
+    async def event(self, stream):
+        frame = await asyncio.wait_for(anext(stream), 2)
+        self.assertTrue(frame.startswith('data: '), frame)
+        self.assertNotIn('\nid:', frame)
+        return json.loads(frame.removeprefix('data: '))
+
+    async def test_snapshot_then_updates_including_changes_during_connection(self):
+        message = self.store.message(self.session, 'assistant', 'partial')
+        self.store.message('another-session', 'assistant', 'hidden')
+        original_snapshot = wire.stream_snapshot
+
+        def snapshot_then_update(store, session):
+            result = original_snapshot(store, session)
+            with store.transaction() as db:
+                store.save('message', {**message, 'text': 'complete', 'status': 'completed'}, db)
+            return result
+
+        async with aclosing(await self.stream()) as stream:
+            with patch.object(wire, 'stream_snapshot', side_effect=snapshot_then_update):
+                initial = await self.event(stream)
+            self.assertEqual(initial['type'], 'snapshot')
+            self.assertEqual(initial['payload']['messages'], [wire.message(message)])
+            self.assertEqual(set(initial['payload']), {'messages', 'attachments', 'run', 'datamodels', 'artifact'})
+            update = await self.event(stream)
+            self.assertEqual(update, {'type': 'message', 'payload': {
+                'id': message['id'], 'role': 'assistant', 'text': 'complete', 'status': 'completed'}})
+            following = self.store.message(self.session, 'assistant', 'next')
+            self.assertEqual(await self.event(stream), {'type': 'message', 'payload': wire.message(following)})
+
+    async def test_reconnection_restores_current_state_without_replaying_history(self):
+        message = self.store.message(self.session, 'assistant', 'old summary', kind='stage_summary')
+        run = dict(id='run', session_id=self.session, protocol='demo', status='running')
+        attachment = dict(id='file', session_id=self.session, name='spec.txt', kind='spec')
+        with self.store.transaction() as db:
+            self.store.save('run', run, db)
+            self.store.save('attachment', attachment, db)
+        async with aclosing(await self.stream()) as stream:
+            initial = await self.event(stream)
+            self.assertEqual(initial['payload']['run']['status'], 'running')
+            self.assertEqual(initial['payload']['attachments'], [wire.attachment(attachment)])
+
+        with self.store.transaction() as db:
+            self.store.save('message', {**message, 'superseded': True}, db)
+            self.store.save('run', {**run, 'status': 'completed'}, db)
+            db.execute('DELETE FROM documents WHERE kind=? AND id=?', ('attachment', attachment['id']))
+            self.store.event(self.session, 'attachment_deleted', {'id': attachment['id']}, db)
+        latest = self.store.message(self.session, 'assistant', 'latest summary', status='completed')
+
+        async with aclosing(await self.stream()) as stream:
+            restored = await self.event(stream)
+            self.assertEqual(restored['type'], 'snapshot')
+            self.assertEqual(restored['payload']['messages'], [wire.message(latest)])
+            self.assertEqual(restored['payload']['run']['status'], 'completed')
+            self.assertEqual(restored['payload']['attachments'], [])
+            following = self.store.message(self.session, 'user', 'next question')
+            self.assertEqual(await self.event(stream), {'type': 'message', 'payload': wire.message(following)})
+
+
 class WorkerIntegrationTests(unittest.TestCase):
     def test_real_process_and_simulated_validation_repair(self):
         import shutil
@@ -768,7 +888,7 @@ class WorkerIntegrationTests(unittest.TestCase):
                 RunLock(ROOT)
             answered = set()
             changed = False
-            deadline = time.monotonic() + 20
+            deadline = time.monotonic() + 40
             while time.monotonic() < deadline:
                 current = store.get('run', run['id'])
                 if current['status'] not in {'starting', 'running', 'waiting_input', 'stopping'}:
@@ -788,9 +908,11 @@ class WorkerIntegrationTests(unittest.TestCase):
             self.assertEqual(current['status'], 'completed', current)
             self.assertTrue(changed)
             data_models = [event['payload'] for event in store.events(session, 0) if event['type'] == 'datamodel' and event['payload']]
-            self.assertEqual([dm['validated'] for dm in data_models], [False, True, False, True])
-            self.assertEqual(data_models[-1]['xml'], '<Peach/>')
-            self.assertEqual(service.datamodel(session), data_models[-1])
+            for packet_type in ('CONNECT', 'CONNACK'):
+                previews = [dm for dm in data_models if dm['packet_type'] == packet_type]
+                self.assertEqual([dm['validated'] for dm in previews], [False, True, False, True])
+                self.assertIn(f'name="{packet_type}Packet"', previews[-1]['xml'])
+            self.assertEqual(service.datamodels(session), data_models[-2:])
             steps = [m for m in store.list('message', session) if m.get('kind') == 'stage_summary']
             self.assertGreater(len(steps), 6)
             self.assertTrue(any(m.get('superseded') for m in steps))

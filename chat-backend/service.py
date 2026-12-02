@@ -19,7 +19,7 @@ from typing import cast
 from core.chat_endpoint import ChatEndpoint
 from core.interaction import JSON
 from core.run_lock import ROOT, RunLock
-from chat_backend.datamodel import clear_datamodel, latest_datamodel
+from chat_backend.datamodel import clear_datamodel, latest_datamodels
 from chat_backend.model_profiles import ModelProfiles
 from chat_backend.models import ACTIVE, InputResponse, StartRun, StepRequirement, UserMessage
 from chat_backend.questions import validate_answer
@@ -107,9 +107,9 @@ class Sessions:
         self.models.endpoint(name)
         return self.store.message(session, 'user', message.text, agent_status='queued', name=name)
 
-    def datamodel(self, session: str) -> Record | None:
+    def datamodels(self, session: str) -> list[Record]:
         with self.store.connect() as db:
-            return latest_datamodel(self.store, session, db)
+            return latest_datamodels(self.store, session, db)
 
     def active(self, session: str, db: sqlite3.Connection | None = None) -> Record:
         runs = [r for r in self.store.list('run', session, db) if r['status'] in ACTIVE]
