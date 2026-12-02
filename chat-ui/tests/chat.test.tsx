@@ -5,11 +5,12 @@ import {PipelineChat} from '../src/PipelineChat';
 import type {ChatEvent, RequestAdapter} from '../src/client';
 
 const state = {cursor: 0, run: null, attachments: [], datamodel: null, artifact: null};
-function backend(snapshot: object = state, messages: object[] = []) {
+function backend(snapshot: object = state, messages: object[] = [], models = [{name: 'Fixture'}]) {
   let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
   const sent: {url: string; init?: RequestInit}[] = [];
   const request = vi.fn<RequestAdapter>(async (url, init) => {
     const path = String(url); sent.push({url: path, init});
+    if (path.endsWith('/models')) return Response.json(models);
     if (path.includes('/events?')) return new Response(new ReadableStream({start(controller) {stream = controller; init?.signal?.addEventListener('abort', () => controller.close(), {once: true});}}));
     if (path.endsWith('/messages') && init?.method === 'POST') return Response.json({id: 'u'});
     if (path.endsWith('/stop') || init?.method === 'DELETE') return new Response(null, {status: 204});
@@ -20,6 +21,22 @@ function backend(snapshot: object = state, messages: object[] = []) {
 }
 
 describe('PipelineChat', () => {
+  it('allows switching the model between messages', async () => {
+    const api = backend(state, [], [{name: 'First'}, {name: 'Second'}]);
+    render(<PipelineChat sessionId="s" request={api.request}/>);
+    const chooser = screen.getByRole('combobox', {name: '模型'});
+    await screen.findByRole('option', {name: 'Second'});
+    const send = screen.getByRole('button', {name: '发送'});
+    for (const model of ['First', 'Second']) {
+      fireEvent.change(screen.getByRole('textbox', {name: '消息'}), {target: {value: model}});
+      fireEvent.change(chooser, {target: {value: model}});
+      fireEvent.click(send);
+      await waitFor(() => expect(screen.getByRole('textbox', {name: '消息'})).toHaveValue(''));
+    }
+    const sent = api.sent.filter(entry => entry.url.endsWith('/messages')).map(entry => JSON.parse(String(entry.init?.body)));
+    expect(sent).toEqual([{text: 'First', name: 'First'}, {text: 'Second', name: 'Second'}]);
+  });
+
   it('shows only inline substep percentages and resets them for the next substep', async () => {
     const run = {id: 'r', protocol: 'mqtt', status: 'running', activity: '正在生成报文模型…', progress: 35};
     const api = backend({...state, run});
@@ -94,7 +111,7 @@ describe('PipelineChat', () => {
     fireEvent.click(suggestion);
     await screen.findByLabelText('用户消息');
     expect(attempts).toHaveLength(2);
-    expect(JSON.parse(attempts[1])).toEqual({text: '合法数据包是什么？'});
+    expect(JSON.parse(attempts[1])).toEqual({text: '合法数据包是什么？', name: 'Fixture'});
   });
 
   it('renders streamed Markdown, tables and code while keeping user input literal and unsafe markup inert', async () => {
@@ -160,7 +177,7 @@ describe('PipelineChat', () => {
     fireEvent.click(await screen.findByText('继续'));
     await waitFor(() => expect(api.sent.some(s => s.url.endsWith('/messages'))).toBe(true));
     const response = api.sent.find(s => s.url.endsWith('/messages'))!;
-    expect(JSON.parse(String(response.init?.body))).toEqual({text: '继续'});
+    expect(JSON.parse(String(response.init?.body))).toEqual({text: '继续', name: 'Fixture'});
   });
 
 
@@ -177,7 +194,7 @@ describe('PipelineChat', () => {
     fireEvent.click(screen.getByText('发送'));
     await waitFor(() => expect(api.sent.some(s => s.url.endsWith('/messages') && s.init?.method === 'POST')).toBe(true));
     const body = JSON.parse(String(api.sent.find(s => s.url.endsWith('/messages') && s.init?.method === 'POST')!.init?.body));
-    expect(body).toEqual({text: '请解释规范'});
+    expect(body).toEqual({text: '请解释规范', name: 'Fixture'});
   });
 
   it('restores the read-only preview and applies validation and invalidation events', async () => {

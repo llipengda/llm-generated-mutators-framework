@@ -21,6 +21,7 @@
 .peach-chat * { box-sizing: border-box; }
 .peach-chat button, .peach-chat textarea, .peach-chat input { font: inherit; }
 .pc-send-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.pc-send-actions select { min-width: 0; max-width: 130px; color: inherit; font: inherit; padding: 3px 5px; border: 1px solid var(--pc-line); border-radius: 5px; background: #fff; }
 .peach-chat button, .pc-file-button {
   cursor: pointer;
   border: 1px solid var(--pc-line);

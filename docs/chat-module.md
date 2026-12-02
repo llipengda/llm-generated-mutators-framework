@@ -62,11 +62,10 @@ button in the blank area on the left creates a separate session and clears the v
 draft and attachments. Previous sessions and their running tasks are retained.
 The button belongs to the demo host, not the embeddable component.
 
-Set the shared Web model with `PUT /api/model`. When using the environment
-defaults, the conversation model resolves `LLM_CHAT_MODEL`, then
-`LLM_PEACH_MODEL`, then `LLM_MODEL`, then `gpt-5.4`. A run and its stage summaries
-use the model configured at run start. RFC embeddings use the server's
-embedding configuration.
+Save Web model configurations with `POST /api/models`. The chat panel loads
+`GET /api/models` and sends the selected model name with each message.
+A run and its stage summaries use the model selected when the run starts.
+RFC embeddings use the server's embedding configuration.
 The conversational agent first classifies query/command/ambiguous
 intent; only explicit command turns receive operation tools. Queries can search
 project knowledge, retrieve uploaded RFCs, and inspect task evidence. Model
@@ -197,8 +196,8 @@ Tests do not publish or modify a remote service.
 
 ## Live acceptance fixture
 
-`uv run python -m tests.chat_acceptance --live` explicitly opts into configured
-model/embedding usage. It creates a unique three-byte protocol with two seed
+`uv run python -m tests.chat_acceptance --live --model-url URL --model NAME`
+explicitly configures the Web model and uses `OPENAI_API_KEY` if set. It creates a unique three-byte protocol with two seed
 packets, asks the real conversation agent for a cited explanation, and executes
 all six real generation/Peach steps. Reports and archives remain under
 `.cache/chat-acceptance/`; it does not replace existing protocol output.

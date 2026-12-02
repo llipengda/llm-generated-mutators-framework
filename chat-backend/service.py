@@ -20,7 +20,7 @@ from core.chat_endpoint import ChatEndpoint
 from core.interaction import JSON
 from core.run_lock import ROOT, RunLock
 from chat_backend.datamodel import clear_datamodel, latest_datamodel
-from chat_backend.model_profiles import GlobalModel
+from chat_backend.model_profiles import ModelProfiles
 from chat_backend.models import ACTIVE, InputResponse, StartRun, StepRequirement, UserMessage
 from chat_backend.questions import validate_answer
 from chat_backend.store import document, objects, json_value, Record, Store, now, strings, uid
@@ -34,7 +34,7 @@ class Conflict(ValueError):
 class Sessions:
     def __init__(self, store: Store, repo: Path = ROOT, worker_module: str = 'chat_backend.worker') -> None:
         self.store, self.repo, self.worker_module = store, repo.resolve(), worker_module
-        self.models = GlobalModel(store.root)
+        self.models = ModelProfiles(store.root)
         self.run_endpoints: dict[str, ChatEndpoint] = {}
         self.processes: dict[str, subprocess.Popen[bytes]] = {}
         self.threads: list[threading.Thread] = []
@@ -103,7 +103,9 @@ class Sessions:
     def submit_message(self, session: str, message: UserMessage) -> Record:
         if not message.text.strip():
             raise ValueError('Message text is required')
-        return self.store.message(session, 'user', message.text, agent_status='queued')
+        name = message.name.strip()
+        self.models.endpoint(name)
+        return self.store.message(session, 'user', message.text, agent_status='queued', name=name)
 
     def datamodel(self, session: str) -> Record | None:
         with self.store.connect() as db:
@@ -209,7 +211,7 @@ class Sessions:
                     self.store.save('message', message, db)
         return run
 
-    def resume(self, session: str, *, endpoint: ChatEndpoint | None = None) -> Record:
+    def resume(self, session: str, *, endpoint: ChatEndpoint) -> Record:
         with self.mutex:
             runs = self.store.list('run', session)
             if not runs or runs[-1]['status'] not in {'stopped', 'interrupted'}:
@@ -218,7 +220,7 @@ class Sessions:
             return self.start(session, StartRun(protocol=str(last['protocol']),
                 attachment_ids=strings(last['attachment_ids']), mode='resume'), endpoint=endpoint)
 
-    def start(self, session: str, spec: StartRun, *, endpoint: ChatEndpoint | None = None) -> Record:
+    def start(self, session: str, spec: StartRun, *, endpoint: ChatEndpoint) -> Record:
         with self.mutex:
             if self.closed:
                 raise Conflict('Service is shutting down')
@@ -284,12 +286,10 @@ class Sessions:
                                 self.store.save('message', message, db)
                 run_recorded = True
                 env = {**os.environ, 'PEACH_CHAT_PARENT_PID': str(os.getpid())}
-                env.pop('PEACH_CHAT_WORKER_ENDPOINT', None)
-                if endpoint is not None:
-                    self.run_endpoints[identifier] = endpoint
-                    env['PEACH_CHAT_WORKER_ENDPOINT'] = json.dumps({
-                        'model': endpoint.model, 'url': endpoint.url, 'api_key': endpoint.api_key.get_secret_value(),
-                    })
+                self.run_endpoints[identifier] = endpoint
+                env['PEACH_CHAT_WORKER_ENDPOINT'] = json.dumps({
+                    'model': endpoint.model, 'url': endpoint.url, 'api_key': endpoint.api_key.get_secret_value(),
+                })
                 output = (directory / 'worker.log').open('wb')
                 try:
                     process = subprocess.Popen([sys.executable, '-m', self.worker_module, str(self.store.root), identifier],

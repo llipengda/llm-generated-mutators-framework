@@ -13,18 +13,21 @@ class Contract(BaseModel):
 
 
 class ModelConfig(Contract):
+    name: str = Field(min_length=1, max_length=128)
     url: str = Field(min_length=1, max_length=2048)
     model: str = Field(min_length=1, max_length=256)
     api_key: SecretStr = Field(default_factory=lambda: SecretStr(''), max_length=4096)
 
 
 class ModelInfo(Contract):
+    name: str
     url: str
     model: str
 
 
 class UserMessage(Contract):
     text: str = Field(min_length=1, max_length=20000)
+    name: str = Field(min_length=1, max_length=128)
 
 
 class InputResponse(Contract):

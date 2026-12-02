@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChatClient, type ChatEvent, type DataModelPreview, type Message, type RequestAdapter, type Run, type Snapshot } from './client';
+import { ChatClient, type ChatEvent, type DataModelPreview, type Message, type Model, type RequestAdapter, type Run, type Snapshot } from './client';
 import {MarkdownMessage} from './MarkdownMessage';
 import './style.css';
 export type { DataModelPreview, RequestAdapter } from './client';
@@ -32,6 +32,8 @@ export function PipelineChat({apiBaseUrl = '/api', sessionId, request, onSession
   const [messages, setMessages] = useState<Message[]>([]);
   const [artifact, setArtifact] = useState<string | null>(null);
   const [text, setText] = useState('');
+  const [models, setModels] = useState<Model[]>([]);
+  const [selectedModel, setSelectedModel] = useState('');
   const [uploads, setUploads] = useState<PendingUpload[]>([]);
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
@@ -43,6 +45,18 @@ export function PipelineChat({apiBaseUrl = '/api', sessionId, request, onSession
   const controllers = useRef(new Set<AbortController>());
   const bottom = useRef<HTMLDivElement>(null);
   const uploadedFiles = useRef<HTMLDetailsElement>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setModels([]);
+    setSelectedModel('');
+    void client.models(controller.signal).then(result => {
+      if (!controller.signal.aborted) setModels(result);
+    }).catch(error => {
+      if (!controller.signal.aborted) setError(String(error));
+    });
+    return () => controller.abort();
+  }, [client]);
 
   useEffect(() => {
     setError(''); setSnapshot(undefined); setMessages([]); setArtifact(null); setUploads([]); setText('');
@@ -98,13 +112,14 @@ export function PipelineChat({apiBaseUrl = '/api', sessionId, request, onSession
   const agentBusy = messages.some(m => m.role === 'user' && (m.status === 'queued' || m.status === 'processing'));
   const summaryBusy = messages.some(m => m.summary && m.status === 'running');
   const activity = active && run.status !== 'waiting_input' && !summaryBusy ? run.activity || '正在处理生成任务…' : '';
+  const modelName = selectedModel || (models.length === 1 ? models[0].name : '');
   async function send(suggestion?: string) {
     const outgoingText = suggestion ?? text;
-    if (!snapshot || sendInFlight.current || !outgoingText.trim()) return;
+    if (!snapshot || !modelName || sendInFlight.current || !outgoingText.trim()) return;
     sendInFlight.current = true;
     setSending(true); setError('');
     try {
-      const message = await client.post<{id: string}>(client.url(id, '/messages'), {text: outgoingText});
+      const message = await client.post<{id: string}>(client.url(id, '/messages'), {text: outgoingText, name: modelName});
       setMessages(items => items.some(item => item.id === message.id) ? items : [...items, {
         id: message.id, role: 'user', text: outgoingText, status: 'queued',
       }]);
@@ -153,10 +168,10 @@ export function PipelineChat({apiBaseUrl = '/api', sessionId, request, onSession
       {[welcomeMessage, ...messages].map(message => <article key={message.id} className={`pc-message pc-${message.role}`} aria-label={message.role === 'user' ? '用户消息' : '助手消息'}>
         <div className="pc-message-meta">{message.role === 'user' ? '你' : 'AI'}{message.role !== 'user' && message.status && message.status !== 'completed' && <span>{message.role === 'assistant' && message.status === 'running' ? '正在回复…' : labels[message.status] ?? message.status}</span>}{message.role === 'user' && ['failed', 'interrupted'].includes(message.status ?? '') && <span>本条消息处理{labels[message.status!]}</span>}</div>
         {message.text && (message.role === 'user' ? <div className="pc-text">{message.text}</div> : <MarkdownMessage text={message.text}/>)}
-        {message === welcomeMessage && <div className="pc-suggestions" aria-label="建议提问">{suggestedQuestions.map(question => <button key={question} disabled={!snapshot || sending} onClick={() => void send(question)}>{question}</button>)}</div>}
+        {message === welcomeMessage && <div className="pc-suggestions" aria-label="建议提问">{suggestedQuestions.map(question => <button key={question} disabled={!snapshot || !modelName || sending} onClick={() => void send(question)}>{question}</button>)}</div>}
       </article>)}
       {run?.status === 'waiting_input' && <div className="pc-suggestions pc-continue" aria-label="确认后继续">
-        <button disabled={sending || agentBusy} onClick={() => void send('继续')}>继续</button>
+        <button disabled={!modelName || sending || agentBusy} onClick={() => void send('继续')}>继续</button>
       </div>}
       {activity && <div className="pc-working" role="status"><span className="pc-spinner" aria-hidden="true"/><div className="pc-work-content"><span>{activity}</span>{typeof run?.progress === 'number' && <span className="pc-work-percent" aria-label="当前小步骤进度">{run.progress}%</span>}</div></div>}
       {agentBusy && !activity && !summaryBusy && <p className="pc-hint" role="status">正在处理你的消息…</p>}
@@ -169,7 +184,13 @@ export function PipelineChat({apiBaseUrl = '/api', sessionId, request, onSession
       {error && <p className="pc-error" role="alert">{error}</p>}
       <div className="pc-input-box">
       <textarea aria-label="消息" value={text} onChange={e => setText(e.target.value)} onKeyDown={e => {if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {e.preventDefault(); void send();}}}/>
-      <div className="pc-compose-actions"><div className="pc-actions"><label className="pc-file-button">上传规范<input aria-label="上传规范" type="file" accept=".pdf,.txt" multiple disabled={!snapshot} onChange={e => {choose(e.target.files, 'spec'); e.target.value = '';}}/></label><label className="pc-file-button">上传数据包<input aria-label="上传数据包" type="file" accept=".raw" multiple disabled={!snapshot} onChange={e => {choose(e.target.files, 'seed'); e.target.value = '';}}/></label></div><div className="pc-send-actions"><button className="pc-send" onClick={() => void send()} disabled={!snapshot || sending || !text.trim() || uploads.some(u => !u.done && !u.error)}>{sending ? '发送中…' : '发送'}</button></div></div>
+      <div className="pc-compose-actions"><div className="pc-actions"><label className="pc-file-button">上传规范<input aria-label="上传规范" type="file" accept=".pdf,.txt" multiple disabled={!snapshot} onChange={e => {choose(e.target.files, 'spec'); e.target.value = '';}}/></label><label className="pc-file-button">上传数据包<input aria-label="上传数据包" type="file" accept=".raw" multiple disabled={!snapshot} onChange={e => {choose(e.target.files, 'seed'); e.target.value = '';}}/></label></div><div className="pc-send-actions">
+        <select aria-label="模型" value={modelName} onChange={e => setSelectedModel(e.target.value)} disabled={!models.length || sending}>
+          <option value="" disabled>{models.length ? '选择模型' : '暂无模型'}</option>
+          {models.map(model => <option key={model.name} value={model.name}>{model.name}</option>)}
+        </select>
+        <button className="pc-send" onClick={() => void send()} disabled={!snapshot || !modelName || sending || !text.trim() || uploads.some(u => !u.done && !u.error)}>{sending ? '发送中…' : '发送'}</button>
+      </div></div>
       </div>
     </footer>
   </section>;

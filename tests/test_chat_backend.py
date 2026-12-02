@@ -37,6 +37,7 @@ class ChatTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.store = Store(self.root / 'data')
         self.service = Sessions(self.store, self.root)
+        self.model = self.service.models.save(ModelConfig(name='Fixture', url='http://localhost:9001/v1', model='fixture'))
         self.session = 'case-1'
         self.service.open(self.session)
         self.queues = []
@@ -95,7 +96,7 @@ class ChatTests(unittest.TestCase):
         self.assertIn('正在修复变异器', self.store.get('run', 'run')['activity'])
 
     def test_identical_sends_create_separate_messages(self):
-        body = UserMessage(text='hello')
+        body = UserMessage(text='hello', name=self.model.name)
         first = self.service.submit_message(self.session, body)
         second = self.service.submit_message(self.session, body)
         self.assertNotEqual(first['id'], second['id'])
@@ -110,7 +111,7 @@ class ChatTests(unittest.TestCase):
                 return 'done'
         queue = AgentQueue(self.service, Responder())
         for i in range(5):
-            self.service.submit_message(self.session, UserMessage(text=str(i)))
+            self.service.submit_message(self.session, UserMessage(text=str(i), name=self.model.name))
             queue.enqueue(self.session)
         deadline = time.monotonic() + 3
         while self.session in queue.running and time.monotonic() < deadline:
@@ -348,7 +349,7 @@ class ChatTests(unittest.TestCase):
     def test_agent_classification_fails_closed_and_queries_cannot_write(self):
         from langchain_core.messages import AIMessage
         for classification, writable in [('{"mode":"query"}', False), ('unparseable', False), ('{"mode":"command"}', True)]:
-            message = self.service.submit_message(self.session, UserMessage(text='Explain validation'))
+            message = self.service.submit_message(self.session, UserMessage(text='Explain validation', name=self.model.name))
             with patch('chat_backend.agent.ChatOpenAI') as model, patch('chat_backend.agent.create_agent') as graph:
                 model.return_value.invoke.return_value = AIMessage(content=classification)
                 graph.return_value.stream.return_value = [(AIMessage(content='Evidence: docs/chat-workflow.md'), {'langgraph_node': 'model'})]
@@ -360,7 +361,7 @@ class ChatTests(unittest.TestCase):
 
     def test_plain_start_does_not_require_or_invent_instructions(self):
         self.store.message(self.session, 'user', '开始')
-        tool = next(tool for tool in ConversationAgent(self.service).tools(self.session, True) if tool.name == 'start_run')
+        tool = next(tool for tool in ConversationAgent(self.service).tools(self.session, True, endpoint=self.service.models.endpoint(self.model.name)) if tool.name == 'start_run')
         invented = '覆盖请求行、头部字段与消息体，生成 DataModel 和变异器'
         self.store.message(self.session, 'assistant', invented)
         with patch.object(self.service, 'start', return_value={'id': 'new-run'}) as start:
@@ -387,7 +388,7 @@ class ChatTests(unittest.TestCase):
             model.return_value.invoke.return_value = AIMessage(content='{"mode":"query"}')
             graph.return_value.stream.return_value = [(AIMessage(content='ok'), {'langgraph_node': 'model'})]
             for _ in range(2):
-                message = self.store.message(self.session, 'user', '支持什么格式？')
+                message = self.store.message(self.session, 'user', '支持什么格式？', name=self.model.name)
                 self.assertEqual(agent.reply(self.session, message), 'ok')
                 prompt = graph.call_args.kwargs['system_prompt']
                 self.assertIn(KNOWLEDGE_PATH.read_text(encoding='utf-8'), prompt)
@@ -395,7 +396,7 @@ class ChatTests(unittest.TestCase):
 
     def test_model_stream_emits_only_visible_assistant_text(self):
         from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
-        message = self.store.message(self.session, 'user', '解释格式')
+        message = self.store.message(self.session, 'user', '解释格式', name=self.model.name)
         with patch('chat_backend.agent.ChatOpenAI') as model, patch('chat_backend.agent.create_agent') as graph:
             model.return_value.invoke.return_value = AIMessage(content='{"mode":"query"}')
             graph.return_value.stream.return_value = [
@@ -415,18 +416,18 @@ class ChatTests(unittest.TestCase):
             def bind_tools(self, tools, **kwargs):
                 return self
 
-        message = self.store.message(self.session, 'user', '解释格式')
+        message = self.store.message(self.session, 'user', '解释格式', name=self.model.name)
         model = ToolModel(responses=['{"mode":"query"}', '支持多个 .raw 数据包。'])
         with patch('chat_backend.agent.ChatOpenAI', return_value=model):
             chunks = list(ConversationAgent(self.service).stream_reply(self.session, message))
         self.assertGreater(len(chunks), 1)
         self.assertEqual(''.join(chunks), '支持多个 .raw 数据包。')
 
-    def test_chat_uses_global_model_and_command_exposes_resume_tool(self):
+    def test_chat_uses_selected_model_and_command_exposes_resume_tool(self):
         from langchain_core.messages import AIMessage
 
-        self.service.models.save(ModelConfig(url='https://example.com/v1', model='shared', api_key='key'))
-        message = self.service.submit_message(self.session, UserMessage(text='恢复'))
+        selected = self.service.models.save(ModelConfig(name='Selected', url='https://example.com/v1', model='shared', api_key='key'))
+        message = self.service.submit_message(self.session, UserMessage(text='恢复', name=selected.name))
         with patch('chat_backend.agent.ChatOpenAI') as factory, patch('chat_backend.agent.create_agent') as graph:
             factory.return_value.invoke.return_value = AIMessage(content='{"mode":"command"}')
             graph.return_value.stream.return_value = [(AIMessage(content='OK'), {'langgraph_node': 'model'})]
@@ -467,7 +468,7 @@ class ChatTests(unittest.TestCase):
                                       'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'tool_calls' if len(payloads) == 2 else 'stop'}]}))
             return httpx.Response(200, content=''.join(f'data: {event}\n\n' for event in events) + 'data: [DONE]\n\n', headers={'content-type': 'text/event-stream'})
 
-        message = self.store.message(self.session, 'user', '检查状态并说明格式')
+        message = self.store.message(self.session, 'user', '检查状态并说明格式', name=self.model.name)
         with httpx.Client(transport=httpx.MockTransport(respond)) as client:
             model = ChatOpenAI(model='test-model', api_key='test-key', http_client=client, max_retries=0)
             with patch('chat_backend.agent.ChatOpenAI', return_value=model):
@@ -490,7 +491,7 @@ class ChatTests(unittest.TestCase):
                     raise RuntimeError('Test did not release stream')
                 yield '，第二部分'
 
-        message = self.service.submit_message(self.session, UserMessage(text='hello'))
+        message = self.service.submit_message(self.session, UserMessage(text='hello', name=self.model.name))
         queue = AgentQueue(self.service, StreamingEcho())
         try:
             queue.enqueue(self.session)
@@ -520,7 +521,7 @@ class ChatTests(unittest.TestCase):
             def stream_reply(self, session, message):
                 yield '已收到'
                 raise RuntimeError('private provider failure')
-        message = self.service.submit_message(self.session, UserMessage(text='hello'))
+        message = self.service.submit_message(self.session, UserMessage(text='hello', name=self.model.name))
         with self.assertLogs('chat_backend.agent', level='ERROR'):
             AgentQueue(self.service, BrokenStream())._drain(self.session)
         messages = self.store.list('message', self.session)
@@ -572,7 +573,7 @@ class ChatTests(unittest.TestCase):
 
     def test_missing_input_releases_lock(self):
         with self.assertRaises(ValueError):
-            self.service.start(self.session, StartRun(protocol='demo', attachment_ids=[]))
+            self.service.start(self.session, StartRun(protocol='demo', attachment_ids=[]), endpoint=self.service.models.endpoint(self.model.name))
         with RunLock(self.root):
             pass
 
@@ -642,7 +643,7 @@ class ApiTests(unittest.TestCase):
         methods = {(method, path) for path, entries in routes.items() for method in entries}
         base = '/api/sessions/{session_id}'
         self.assertEqual(methods, {
-            ('get', '/api/model'), ('put', '/api/model'), ('put', base),
+            ('get', '/api/models'), ('post', '/api/models'), ('put', base),
             ('post', base + '/attachments'), ('delete', base + '/attachments/{attachment_id}'),
             ('post', base + '/messages'), ('get', base + '/events'),
             ('post', base + '/stop'), ('get', base + '/artifact'),
@@ -653,14 +654,16 @@ class ApiTests(unittest.TestCase):
                                 files={'file': ('spec.txt', b'protocol content')})
         self.assertEqual(item.status_code, 201)
         self.assertEqual(set(item.json()), {'id', 'name', 'kind'})
+        model = self.client.post('/api/models',
+            json={'name': 'Fixture', 'url': 'http://localhost:9001/v1', 'model': 'fixture'}).json()
         self.assertEqual(self.client.post(self.base + '/messages',
-            json={'text': 'Explain', 'attachment_ids': [item.json()['id']]}).status_code, 422)
+            json={'text': 'Explain', 'name': model['name'], 'attachment_ids': [item.json()['id']]}).status_code, 422)
         self.assertEqual(self.client.post(self.base + '/messages',
-            json={'text': 'Explain', 'datamodel_xml': '<Peach/>'}).status_code, 422)
-        sent = self.client.post(self.base + '/messages', json={'text': 'Explain'})
+            json={'text': 'Explain', 'name': model['name'], 'datamodel_xml': '<Peach/>'}).status_code, 422)
+        sent = self.client.post(self.base + '/messages', json={'text': 'Explain', 'name': model['name']})
         self.assertEqual(sent.status_code, 202)
         self.assertEqual(set(sent.json()), {'id'})
-        self.assertEqual(self.client.post(self.base + '/messages', json={'text': ' '}).status_code, 400)
+        self.assertEqual(self.client.post(self.base + '/messages', json={'text': ' ', 'name': model['name']}).status_code, 400)
         for _ in range(100):
             state = self.snapshot()
             if any(m['role'] == 'assistant' and m.get('status') == 'completed' for m in state['messages']):
@@ -672,21 +675,34 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.delete(self.base + '/attachments/' + item.json()['id']).status_code, 204)
         self.assertEqual(self.snapshot()['attachments'], [])
 
-    def test_global_model_persists_and_key_stays_private(self):
-        self.assertIsNone(self.client.get('/api/model').json())
-        body = {'url': 'http://localhost:9001/v1/', 'model': 'dev', 'api_key': 'private-key'}
-        expected = {'url': 'http://localhost:9001/v1', 'model': 'dev'}
-        self.assertEqual(self.client.put('/api/model', json=body).json(), expected)
-        self.assertEqual(self.client.get('/api/model').json(), expected)
-        self.assertEqual((Path(self.temp.name) / 'models.sqlite3').stat().st_mode & 0o777, 0o600)
+    def test_models_persist_and_each_message_requires_a_selection(self):
+        with patch.dict('os.environ', {'LLM_CHAT_MODEL': 'environment-model', 'OPENAI_API_KEY': 'unused'}):
+            self.assertEqual(self.client.get('/api/models').json(), [])
+            self.assertEqual(self.client.post(self.base + '/messages', json={'text': 'hello'}).status_code, 422)
+            self.assertEqual(self.client.post(self.base + '/messages',
+                json={'text': 'hello', 'name': 'missing'}).status_code, 404)
+            self.assertEqual(self.snapshot()['messages'], [])
+
+        body = {'name': 'Local', 'url': 'http://localhost:9001/v1/', 'model': 'dev', 'api_key': 'private-key'}
+        first = self.client.post('/api/models', json=body).json()
+        second = self.client.post('/api/models', json={'name': 'Remote', 'url': 'https://example.com/v1', 'model': 'remote'}).json()
+        self.assertEqual(set(first), {'name', 'url', 'model'})
+        self.assertEqual(first['url'], 'http://localhost:9001/v1')
+        self.assertNotEqual(first['name'], second['name'])
+        self.assertEqual(self.client.get('/api/models').json(), [first, second])
         replacement = create_app(Path(self.temp.name), responder=Echo())
-        self.assertEqual(replacement.state.service.models.get().model, 'dev')
-        invalid = self.client.put('/api/model', json={'model': '', 'api_key': 'never-echo'})
+        self.assertEqual([m.name for m in replacement.state.service.models.list()], [first['name'], second['name']])
+        updated = self.client.post('/api/models', json={**body, 'model': 'dev-v2'}).json()
+        self.assertEqual(updated, {**first, 'model': 'dev-v2'})
+        self.assertEqual(self.client.get('/api/models').json(), [updated, second])
+        self.assertEqual((Path(self.temp.name) / 'models.sqlite3').stat().st_mode & 0o777, 0o600)
+        invalid = self.client.post('/api/models', json={'model': '', 'api_key': 'never-echo'})
         self.assertEqual(invalid.status_code, 422)
         self.assertNotIn('never-echo', invalid.text)
-        self.assertIsNone(self.client.put('/api/model', content='null',
-            headers={'content-type': 'application/json'}).json())
-        self.assertIsNone(self.client.get('/api/model').json())
+        for model in (first, second):
+            sent = self.client.post(self.base + '/messages', json={'text': 'hello', 'name': model['name']})
+            self.assertEqual(sent.status_code, 202)
+            self.assertEqual(self.app.state.store.get('message', sent.json()['id'])['name'], model['name'])
 
     def test_session_reopens_without_auth_and_keeps_attachments_separate(self):
         with patch.dict('os.environ', {'PEACH_CHAT_PROXY_TOKEN': 'unused'}):
@@ -738,6 +754,7 @@ class WorkerIntegrationTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         store = Store(Path(temporary.name))
         service = Sessions(store, worker_module='tests.chat_worker_fixture')
+        model = service.models.save(ModelConfig(name='Fixture', url='http://localhost:9001/v1', model='fixture'))
         queue = AgentQueue(service, Echo())
         queue.start()
         session = 'worker-case'
@@ -746,7 +763,7 @@ class WorkerIntegrationTests(unittest.TestCase):
         try:
             spec = asyncio.run(upload(store, session, 'spec', UploadFile(BytesIO(b'CONNECT field'), filename='spec.txt'), Limits()))
             seeds = asyncio.run(upload(store, session, 'seed', UploadFile(BytesIO(b'\x01'), filename='seed.raw'), Limits()))
-            run = service.start(session, StartRun(protocol=protocol, attachment_ids=[spec['id'], seeds['id']]))
+            run = service.start(session, StartRun(protocol=protocol, attachment_ids=[spec['id'], seeds['id']]), endpoint=service.models.endpoint(model.name))
             with self.assertRaises(RuntimeError):
                 RunLock(ROOT)
             answered = set()

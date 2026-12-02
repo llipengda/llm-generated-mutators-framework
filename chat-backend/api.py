@@ -85,12 +85,12 @@ def create_app(data_root: Path | None = None, *, responder: Responder | None = N
 
     prefix = '/api'
 
-    @app.get(prefix + '/model')
-    def get_model() -> ModelInfo | None:
-        return service.models.get()
+    @app.get(prefix + '/models')
+    def list_models() -> list[ModelInfo]:
+        return service.models.list()
 
-    @app.put(prefix + '/model')
-    def save_model(body: ModelConfig | None = None) -> ModelInfo | None:
+    @app.post(prefix + '/models')
+    def save_model(body: ModelConfig) -> ModelInfo:
         return service.models.save(body)
 
     @app.put(prefix + '/sessions/{session_id}')

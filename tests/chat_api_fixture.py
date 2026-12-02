@@ -6,7 +6,7 @@ import time
 import uvicorn
 
 from chat_backend.api import create_app
-from chat_backend.models import InputResponse, StartRun, StepRequirement
+from chat_backend.models import InputResponse, ModelConfig, StartRun, StepRequirement
 from chat_backend.workflow import fallback_summary
 from core.run_lock import ROOT
 
@@ -36,11 +36,11 @@ class FixtureAgent:
         if text == '合法数据包是什么？':
             return '合法数据包可以是**单条完整报文**，也可以是**报文序列**，以 `.raw` 二进制文件上传。\n\n虚构三字节协议的报文序列示例：\n\n```text\n01 05 00 01 0A 01\n```'
         if text == '恢复':
-            self.service.resume(session)
+            self.service.resume(session, endpoint=self.service.models.endpoint(message['name']))
             return '已从保存的进度恢复。'
         if text.startswith('开始'):
             attachments = self.service.store.list('attachment', session)
-            self.service.start(session, StartRun(protocol='chatfixture_browser', attachment_ids=[a['id'] for a in attachments]))
+            self.service.start(session, StartRun(protocol='chatfixture_browser', attachment_ids=[a['id'] for a in attachments]), endpoint=self.service.models.endpoint(message['name']))
             return '已启动测试流水线。'
         if text.startswith('修改'):
             self.service.requirement(session, StepRequirement(step=0, text=text))
@@ -52,6 +52,7 @@ def app():
     agent = FixtureAgent()
     application = create_app(Path(os.environ.get('PEACH_CHAT_TEST_DATA', tempfile.mkdtemp(prefix='peach-browser-'))), responder=agent, worker_module='tests.chat_worker_fixture')
     agent.service = application.state.service
+    agent.service.models.save(ModelConfig(name='Fixture', url='http://localhost:9001/v1', model='fixture'))
     return application
 
 

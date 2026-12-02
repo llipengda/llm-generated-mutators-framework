@@ -9,16 +9,18 @@ import argparse
 import asyncio
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import time
 from uuid import uuid4
 
 from fastapi import UploadFile
+from pydantic import SecretStr
 
 from core.config import load_env
 from core.run_lock import ROOT
 from chat_backend.agent import AgentQueue, ConversationAgent
-from chat_backend.models import ACTIVE, InputResponse, StartRun, UserMessage
+from chat_backend.models import ACTIVE, InputResponse, ModelConfig, StartRun, UserMessage
 from chat_backend.service import Sessions
 from chat_backend.store import Store
 from chat_backend.uploads import Limits, upload
@@ -27,6 +29,8 @@ from chat_backend.uploads import Limits, upload
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--live', action='store_true', required=True)
+    parser.add_argument('--model-url', required=True)
+    parser.add_argument('--model', required=True)
     parser.add_argument('--timeout', type=int, default=900)
     args = parser.parse_args()
     load_env()
@@ -34,6 +38,8 @@ def main() -> None:
     root = ROOT / '.cache' / 'chat-acceptance' / protocol
     store = Store(root)
     service = Sessions(store)
+    model = service.models.save(ModelConfig(name=args.model, url=args.model_url, model=args.model,
+                                    api_key=SecretStr(os.environ.get('OPENAI_API_KEY', ''))))
     queue = AgentQueue(service)
     queue.start()
     session = protocol
@@ -55,7 +61,7 @@ Example: 01 0A 02 is a diagnostic request with quantity 10.
         spec = asyncio.run(upload(store, session, 'spec', UploadFile(BytesIO(spec_text.encode()), filename='spec.txt'), Limits()))
         seeds = [asyncio.run(upload(store, session, 'seed', UploadFile(BytesIO(raw), filename=f'seed{i}.raw'), Limits()))
                  for i, raw in enumerate([b'\x01\x01\x00', b'\x01\x0a\x02'])]
-        question = service.submit_message(session, UserMessage(text='Explain how this project validates a DataModel and interprets [N] mutators. Do not start or change any task. Cite the project documentation.'))
+        question = service.submit_message(session, UserMessage(name=model.name, text='Explain how this project validates a DataModel and interprets [N] mutators. Do not start or change any task. Cite the project documentation.'))
         print('Checking live conversation agent...', flush=True)
         reply = ConversationAgent(service).reply(session, question)
         if not reply.strip():
@@ -63,7 +69,7 @@ Example: 01 0A 02 is a diagnostic request with quantity 10.
         store.message(session, 'assistant', reply)
         print(reply[:2500], flush=True)
         run = service.start(session, StartRun(protocol=protocol, attachment_ids=[str(spec['id']), *[str(s['id']) for s in seeds]],
-            instructions='Implement only this tiny specification. Use the documented built-in DSL types, no custom DataElements. Keep code minimal. Assess quantity and mode for semantic boundary/enum mutations. Read the DSL reference and validate generated DSL.'))
+            instructions='Implement only this tiny specification. Use the documented built-in DSL types, no custom DataElements. Keep code minimal. Assess quantity and mode for semantic boundary/enum mutations. Read the DSL reference and validate generated DSL.'), endpoint=service.models.endpoint(model.name))
         run_id = str(run['id'])
         print('Run:', run_id, 'protocol:', protocol, 'storage:', root, flush=True)
         handled: set[str] = set()

@@ -6,7 +6,6 @@ from collections.abc import Iterator
 from dataclasses import asdict
 from functools import wraps
 import logging
-import os
 from pathlib import Path
 import re
 import threading
@@ -16,7 +15,7 @@ from typing import Callable, Literal, Protocol, cast, runtime_checkable
 import langchain.agents as langchain_agents
 import langchain_core.tools as langchain_tools
 from langchain_core.retrievers import BaseRetriever
-from core.chat_endpoint import ChatEndpoint, ChatEndpointOptions
+from core.chat_endpoint import ChatEndpoint
 from core.agent_types import AgentGraph
 from core.model_compat import install_reasoning_compat
 
@@ -277,6 +276,8 @@ class ConversationAgent:
         def start_run(protocol: str, attachment_ids: list[str], instructions: str = '',
                       mode: Literal['fresh', 'rerun'] = 'fresh', start_step: int | None = None) -> str:
             """Start requested generation. Optional instructions must quote explicit user requirements verbatim; omit for a plain start command. Steps 0..5."""
+            if endpoint is None:
+                raise ValueError('Select a model before starting generation')
             instructions = instructions.strip()
             if instructions and not any(instructions in str(message.get('text', ''))
                                         for message in store.list('message', session) if message['role'] == 'user'):
@@ -288,6 +289,8 @@ class ConversationAgent:
         @registered
         def resume_run() -> str:
             """Resume the latest stopped run from its saved checkpoint when explicitly requested."""
+            if endpoint is None:
+                raise ValueError('Select a model before resuming generation')
             return json.dumps(public(service.resume(session, endpoint=endpoint)), ensure_ascii=False)
 
         @registered
@@ -314,16 +317,12 @@ class ConversationAgent:
         return ''.join(self.stream_reply(session, message))
 
     @staticmethod
-    def _model(endpoint: ChatEndpoint | None) -> ChatOpenAI:
-        name = endpoint.model if endpoint else (
-            os.environ.get('LLM_CHAT_MODEL') or os.environ.get('LLM_PEACH_MODEL') or os.environ.get('LLM_MODEL', 'gpt-5.4')
-        )
-        options: ChatEndpointOptions = endpoint.options() if endpoint else {}
-        return ChatOpenAI(model=name, temperature=0, timeout=90, max_retries=2, **options)
+    def _model(endpoint: ChatEndpoint) -> ChatOpenAI:
+        return ChatOpenAI(model=endpoint.model, temperature=0, timeout=90, max_retries=2, **endpoint.options())
 
     def stream_summary(self, session: str, stage: Record) -> Iterator[str]:
         run = self.store.get('run', str(stage['run_id']))
-        model = self._model(self.service.run_endpoints.get(str(run['id'])))
+        model = self._model(self.service.run_endpoints[str(run['id'])])
         evidence = [e for e in objects(stage.get('evidence', [])) if e.get('type') in {'result', 'success', 'warning', 'error', 'verification_result'}][-12:]
         context = document(stage=stage['title'], step=stage['step'], status=stage['status'],
                            packet_types=stage.get('packet_types', []), error=stage.get('error'), evidence=evidence,
@@ -347,7 +346,7 @@ confirmation_required 为 true 时末尾请用户确认并点击“继续”；�
 
     def stream_reply(self, session: str, message: Record) -> Iterator[str]:
         knowledge = KNOWLEDGE_PATH.read_text(encoding='utf-8')
-        endpoint = self.service.models.endpoint()
+        endpoint = self.service.models.endpoint(str(message['name']))
         model = self._model(endpoint)
         state = self.task_state(session)
         records = self.store.list('message', session)

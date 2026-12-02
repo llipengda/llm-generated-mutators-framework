@@ -1,4 +1,4 @@
-"""The shared Web model configuration and its private credential storage."""
+"""Shared Web model profiles and their private credential storage."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -27,7 +27,7 @@ def normalize_url(value: str) -> str:
         raise ValueError('Model URL must be an HTTP(S) API base URL without credentials, query or fragment') from None
 
 
-class GlobalModel:
+class ModelProfiles:
     def __init__(self, root: Path) -> None:
         self.path = root / 'models.sqlite3'
         fd = os.open(self.path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
@@ -36,8 +36,8 @@ class GlobalModel:
         finally:
             os.close(fd)
         with closing(self._connect()) as db, db:
-            db.execute("""CREATE TABLE IF NOT EXISTS global_model (
-                id INTEGER PRIMARY KEY CHECK(id=1), url TEXT NOT NULL,
+            db.execute("""CREATE TABLE IF NOT EXISTS named_models (
+                name TEXT PRIMARY KEY, url TEXT NOT NULL,
                 model TEXT NOT NULL, api_key TEXT NOT NULL)""")
 
     def _connect(self) -> sqlite3.Connection:
@@ -45,31 +45,31 @@ class GlobalModel:
         db.row_factory = sqlite3.Row
         return db
 
-    def get(self) -> ModelInfo | None:
-        endpoint = self.endpoint()
-        return ModelInfo(url=endpoint.url, model=endpoint.model) if endpoint else None
+    def list(self) -> list[ModelInfo]:
+        with closing(self._connect()) as db:
+            rows = db.execute('SELECT name, url, model FROM named_models ORDER BY rowid')
+            return [ModelInfo.model_validate(dict(row)) for row in rows]
 
-    def save(self, body: ModelConfig | None) -> ModelInfo | None:
+    def save(self, body: ModelConfig) -> ModelInfo:
+        name, model, url = body.name.strip(), body.model.strip(), normalize_url(body.url)
+        if not name or not model:
+            raise ValueError('Display name and model name are required')
+        key = body.api_key.get_secret_value()
+        if key and any(not 33 <= ord(char) <= 126 for char in key):
+            raise ValueError('API key must contain visible ASCII characters only')
         with closing(self._connect()) as db, db:
-            if body is None:
-                db.execute('DELETE FROM global_model WHERE id=1')
-                return None
-            model, url = body.model.strip(), normalize_url(body.url)
-            if not model:
-                raise ValueError('Model name is required')
-            key = body.api_key.get_secret_value()
-            if key and any(not 33 <= ord(char) <= 126 for char in key):
-                raise ValueError('API key must contain visible ASCII characters only')
             db.execute('BEGIN IMMEDIATE')
-            previous = db.execute('SELECT url, api_key FROM global_model WHERE id=1').fetchone()
+            previous = db.execute('SELECT url, api_key FROM named_models WHERE name=?', (name,)).fetchone()
             if previous and previous['url'] == url and 'api_key' not in body.model_fields_set:
                 key = previous['api_key']
-            db.execute("""INSERT INTO global_model VALUES (1,?,?,?)
-                          ON CONFLICT(id) DO UPDATE SET url=excluded.url,
-                          model=excluded.model, api_key=excluded.api_key""", (url, model, key))
-            return ModelInfo(url=url, model=model)
+            db.execute("""INSERT INTO named_models VALUES (?,?,?,?)
+                          ON CONFLICT(name) DO UPDATE SET url=excluded.url,
+                          model=excluded.model, api_key=excluded.api_key""", (name, url, model, key))
+        return ModelInfo(name=name, url=url, model=model)
 
-    def endpoint(self) -> ChatEndpoint | None:
+    def endpoint(self, name: str) -> ChatEndpoint:
         with closing(self._connect()) as db:
-            row = db.execute('SELECT url, model, api_key FROM global_model WHERE id=1').fetchone()
-            return ChatEndpoint(row['model'], row['url'], SecretStr(row['api_key'])) if row else None
+            row = db.execute('SELECT url, model, api_key FROM named_models WHERE name=?', (name,)).fetchone()
+            if row is None:
+                raise KeyError('Model not found')
+            return ChatEndpoint(row['model'], row['url'], SecretStr(row['api_key']))
