@@ -9,7 +9,6 @@ import argparse
 import asyncio
 from io import BytesIO
 import json
-import os
 from pathlib import Path
 import time
 from uuid import uuid4
@@ -17,10 +16,9 @@ from uuid import uuid4
 from fastapi import UploadFile
 from pydantic import SecretStr
 
-from core.config import load_env
 from core.run_lock import ROOT
 from chat_backend.agent import AgentQueue, ConversationAgent
-from chat_backend.models import ACTIVE, InputResponse, ModelConfig, StartRun, UserMessage
+from chat_backend.models import ACTIVE, EndpointConfig, InputResponse, ModelConfig, StartRun, UserMessage
 from chat_backend.service import Sessions
 from chat_backend.store import Store
 from chat_backend.uploads import Limits, upload
@@ -31,15 +29,20 @@ def main() -> None:
     parser.add_argument('--live', action='store_true', required=True)
     parser.add_argument('--model-url', required=True)
     parser.add_argument('--model', required=True)
+    parser.add_argument('--api-key', default='')
+    parser.add_argument('--embedding-url', required=True)
+    parser.add_argument('--embedding-model', required=True)
+    parser.add_argument('--embedding-api-key', default='')
     parser.add_argument('--timeout', type=int, default=900)
     args = parser.parse_args()
-    load_env()
     protocol = 'chat_smoke_' + uuid4().hex[:8]
     root = ROOT / '.cache' / 'chat-acceptance' / protocol
     store = Store(root)
     service = Sessions(store)
-    model = service.models.save(ModelConfig(name=args.model, url=args.model_url, model=args.model,
-                                    api_key=SecretStr(os.environ.get('OPENAI_API_KEY', ''))))
+    model = service.models.save(ModelConfig(name=args.model,
+        generate=EndpointConfig(url=args.model_url, model=args.model, api_key=SecretStr(args.api_key)),
+        embedding=EndpointConfig(url=args.embedding_url, model=args.embedding_model,
+                                 api_key=SecretStr(args.embedding_api_key))))
     queue = AgentQueue(service)
     queue.start()
     session = protocol

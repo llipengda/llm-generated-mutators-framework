@@ -24,6 +24,8 @@ from core.model_compat import install_reasoning_compat
 install_reasoning_compat()
 
 def _env_float(key: str, default: float) -> float:
+    if chat_endpoint.worker_chat_endpoint is not None:
+        return default
     val = os.environ.get(key)
     if val is None:
         return default
@@ -35,6 +37,8 @@ def _env_float(key: str, default: float) -> float:
 
 def _env_reasoning_format() -> str | None:
     """Return the provider-specific reasoning format requested by the user."""
+    if chat_endpoint.worker_chat_endpoint is not None:
+        return None
     value = os.environ.get("LLM_REASONING_FORMAT", "").strip()
     return value or None
 
@@ -42,7 +46,9 @@ def _env_reasoning_format() -> str | None:
 @dataclass
 class AgentConfig:
     model: str = field(
-        default_factory=lambda: os.environ.get("LLM_MODEL", "gpt-5.2")
+        default_factory=lambda: (chat_endpoint.worker_chat_endpoint.model
+                                 if chat_endpoint.worker_chat_endpoint is not None
+                                 else os.environ.get("LLM_MODEL", "gpt-5.2"))
     )
     temperature: float = field(
         default_factory=lambda: _env_float("LLM_TEMPERATURE", 0.7)
@@ -107,7 +113,8 @@ def build_agent_graph(
     # chat-completions body field, which ChatOpenAI exposes via extra_body.
     extra_body = {"reasoning_format": config.reasoning_format} if config.reasoning_format is not None else None
     options: chat_endpoint.ChatEndpointOptions = endpoint.options() if endpoint else {}
-    llm = ChatOpenAI(temperature=config.temperature, model=config.model, extra_body=extra_body, **options)
+    llm = ChatOpenAI(temperature=config.temperature, model=endpoint.model if endpoint else config.model,
+                    extra_body=extra_body, **options)
     rfc_search = make_rfc_search(retriever)
     selected_read_files = None if read_files is None else tuple(read_files)
     selected_write_files = None if write_files is None else tuple(write_files)

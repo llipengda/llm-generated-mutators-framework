@@ -30,6 +30,7 @@ from typing import (
 from prompts import diagnosis as diagnosis_prompts
 from prompts import join_prompt_sections
 from core.language import language_instructions, normalize_language
+from core import chat_endpoint
 
 
 TREE_RE = re.compile(
@@ -1036,7 +1037,8 @@ def add_llm_judgment(
     report["reports"] = []
     report["static_diagnostics"] = []
 
-    if llm is None:
+    endpoint = chat_endpoint.worker_chat_endpoint
+    if llm is None and endpoint is None:
         try:
             import dotenv
 
@@ -1046,7 +1048,7 @@ def add_llm_judgment(
                 "LLM dependencies are unavailable; run `uv sync`"
             ) from error
 
-    resolved_model = model_name or _default_llm_model()
+    resolved_model = endpoint.model if endpoint else (model_name or _default_llm_model())
     prompt = _build_llm_prompt(report, datamodel, language, max_input_chars)
 
     if llm is None:
@@ -1057,14 +1059,16 @@ def add_llm_judgment(
                 "LLM dependencies are unavailable; run `uv sync`"
             ) from error
 
-        if not os.environ.get("OPENAI_API_KEY"):
+        if endpoint is None and not os.environ.get("OPENAI_API_KEY"):
             raise RuntimeError("OPENAI_API_KEY is required when --llm is used")
+        options: chat_endpoint.ChatEndpointOptions = endpoint.options() if endpoint else {}
         llm = cast(
             LlmInvoker,
             ChatOpenAI(
                 model=resolved_model,
                 temperature=temperature,
                 max_retries=2,
+                **options,
             ).bind(response_format={"type": "json_object"}),
         )
 
@@ -1086,6 +1090,9 @@ def add_llm_judgment(
 
 
 def _default_llm_model() -> str:
+    endpoint = chat_endpoint.worker_chat_endpoint
+    if endpoint is not None:
+        return endpoint.model
     return (
         os.environ.get("LLM_DIAGNOSER_MODEL")
         or os.environ.get("LLM_PEACH_MODEL")

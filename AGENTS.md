@@ -38,7 +38,9 @@ uv run python -m core.datamodel_dsl mqtt --check
 HOST=127.0.0.1 PORT=1883 ./llm/peach/mqtt/native/llm/run.sh
 ```
 
-No linter or type-checker is configured. A `.env` file with `OPENAI_API_KEY` is required.
+No linter or type-checker is configured. CLI model configuration uses `.env` and
+environment variables such as `OPENAI_API_KEY`. The Web backend does not load
+`.env` or use environment model defaults; configure it through `/api/models`.
 
 ## Python typing
 
@@ -94,7 +96,7 @@ reasons. See `docs/mutator-assessment.md`. Missing required methods must fail co
 - **DataModel report conversion**: `tests/datamodel/run_datamodel_test.sh` converts Peach validator report nodes to compact DSL-path text in `datamodel_error_report.txt` immediately after validation. When every `@PacketUnion` candidate is rejected solely by its `packet_type` token, the converter keeps only the candidate that parsed furthest (first on ties); ordinary Unions are not filtered this way. The converter otherwise does not analyze, rank, deduplicate, or filter failures; the diagnosis agent performs root-cause analysis and writes `datamodel_diagnosis.json`. Issues default to `datamodel` in legacy reports. For `custom_data_element` issues the repair agent may patch only the diagnosed existing C# sources. The host recompiles the plugin, checks its registrations and reruns DataModel validation before diagnosing any remaining DSL failures.
 - **Peach SDK**: `setup.sh` publishes the full .NET 8 runtime into `peach/sdk/`, including validators, dependencies and runtime configurations. `PEACH_SDK_DIR` can override this location. `dotnet_tools.py` uses CoreCLR and loads the SDK at import time; setup must run first. The `codex/legacy-support` branch preserves the prior backend.
 - **Token tracking**: Each `call_agent()` creates a local `TokenUsageTracker` (per-invocation, thread-safe). Tracks `prompt_tokens`, `completion_tokens`, `cached_tokens`, and `calls` (LLM API invocations). Summarized at pipeline end.
-- **Model configuration**: Set via environment variables. `LLM_PEACH_MODEL` / `LLM_PEACH_TEMPERATURE` override `LLM_MODEL` / `LLM_TEMPERATURE`. Defaults: `gpt-5.4` / 0.7.
+- **Model configuration**: CLI runs use environment variables: `LLM_PEACH_MODEL` / `LLM_PEACH_TEMPERATURE` override `LLM_MODEL` / `LLM_TEMPERATURE`, defaulting to `gpt-5.4` / 0.7. Web profiles use parallel `generate` and `embedding` objects, each with its own URL, model and credentials. Both endpoints must be configured before use; there is no Web environment fallback. Freeze the selected profile when message processing starts and pass that snapshot to the generation worker. Never expose credentials in public model responses, run records, events or checkpoints.
 - **`fix_verify_loop`**: Generic verify → fix → re-verify loop in `BasePipeline`. Up to 3 auto-retries, then interactive fallback (stop / provide hint and retry). Used by Peach Step 3. Step 5 asks the user to repair or disable `[N]` mutators after each verification, then rebuilds and retests affected packets. `[N]` means ERROR > 0 or PASS = 0; `[P]` is accepted even with some FAIL/UNCHANGED iterations; `[-]` is skipped.
 
 ## Chat generation policy

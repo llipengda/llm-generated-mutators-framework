@@ -4,6 +4,7 @@ from typing import override
 from prompts import system as system_prompts
 from core.agent import AgentConfig, build_agent_graph
 from core.config import get_language
+from core import chat_endpoint
 from pipeline.base import BasePipeline
 from pipeline.peach_steps import (
     CompilationStep,
@@ -56,10 +57,11 @@ class PeachPipeline(
             state_changed = True
         if state_changed:
             self.save_state()
-        peach_model = os.environ.get("LLM_PEACH_MODEL") or os.environ.get("LLM_MODEL") or "gpt-5.4"
+        endpoint = chat_endpoint.worker_chat_endpoint
+        peach_model = endpoint.model if endpoint else (os.environ.get("LLM_PEACH_MODEL") or os.environ.get("LLM_MODEL") or "gpt-5.4")
         self.agent_config = AgentConfig(
             language=get_language(),
-            temperature=env_float("LLM_PEACH_TEMPERATURE", env_float("LLM_TEMPERATURE", 0.7)),
+            temperature=0.7 if endpoint else env_float("LLM_PEACH_TEMPERATURE", env_float("LLM_TEMPERATURE", 0.7)),
             model=peach_model,
             system_prompt=system_prompts.peach(),
         )
@@ -69,7 +71,7 @@ class PeachPipeline(
         self.diagnosis_agent_config = AgentConfig(
             language=get_language(),
             temperature=0.0,
-            model=os.environ.get("LLM_DIAGNOSER_MODEL") or peach_model,
+            model=peach_model if endpoint else (os.environ.get("LLM_DIAGNOSER_MODEL") or peach_model),
             system_prompt=system_prompts.datamodel_diagnosis(),
         )
         self.datamodel_autofix_agent_config = AgentConfig(

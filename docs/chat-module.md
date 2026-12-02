@@ -46,8 +46,9 @@ uv sync
 
 The script synchronizes Python dependencies, installs frontend dependencies when
 missing, and starts both services. Press Ctrl+C to stop both; if either service
-exits, the other is stopped too. Existing `.env` and Peach SDK setup requirements
-still apply. To use different ports:
+exits, the other is stopped too. Peach SDK setup is required; configure both
+model endpoints through the API, as described below. The backend does not load
+`.env`. To use different ports:
 
 ```sh
 ./start-chat.sh --backend-port 8001 --frontend-port 5174
@@ -64,8 +65,15 @@ The button belongs to the demo host, not the embeddable component.
 
 Save Web model configurations with `POST /api/models`. The chat panel loads
 `GET /api/models` and sends the selected model name with each message.
-A run and its stage summaries use the model selected when the run starts.
-RFC embeddings use the server's embedding configuration.
+A profile has parallel `generate: {url, model, api_key}` and
+`embedding: {url, model, api_key}` objects. `generate` serves chat, generation and
+stage summaries; `embedding` serves RFC retrieval. Both are required when creating
+a profile. Updates require `generate`; omitting `embedding` preserves its saved
+value, while `null` is rejected. The backend does not read `.env` or fall back to
+model environment variables; those settings belong to the CLI. At the start of
+message processing, the selected endpoints are frozen for that message and the
+run it starts. Resuming uses the resume message's selection. Both API keys are
+private and absent from model-list responses.
 The conversational agent first classifies query/command/ambiguous
 intent; only explicit command turns receive operation tools. Queries can search
 project knowledge, retrieve uploaded RFCs, and inspect task evidence. Model
@@ -209,8 +217,11 @@ Tests do not publish or modify a remote service.
 
 ## Live acceptance fixture
 
-`uv run python -m tests.chat_acceptance --live --model-url URL --model NAME`
-explicitly configures the Web model and uses `OPENAI_API_KEY` if set. It creates a unique three-byte protocol with two seed
+`uv run python -m tests.chat_acceptance --live --model-url URL --model NAME --embedding-url URL --embedding-model NAME`
+explicitly configures both Web model endpoints. Supply `--api-key KEY` and
+`--embedding-api-key KEY` when the respective service requires authentication;
+omitted keys mean no authentication. The fixture does not read `.env` or model
+environment variables. It creates a unique three-byte protocol with two seed
 packets, asks the real conversation agent for a cited explanation, and executes
 all six real generation/Peach steps. Reports and archives remain under
 `.cache/chat-acceptance/`; it does not replace existing protocol output.

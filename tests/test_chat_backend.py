@@ -22,7 +22,7 @@ from chat_backend import wire
 from chat_backend.agent import AgentQueue, ConversationAgent, public
 from chat_backend.api import create_app
 from chat_backend.datamodel import clear_datamodel, publish_datamodels
-from chat_backend.models import InputResponse, ModelConfig, StartRun, StepRequirement, UserMessage
+from chat_backend.models import EndpointConfig, InputResponse, ModelConfig, StartRun, StepRequirement, UserMessage
 from chat_backend.port import WebInteraction
 from chat_backend.questions import question, validate_answer
 from chat_backend.service import Conflict, Sessions
@@ -41,7 +41,9 @@ class ChatTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.store = Store(self.root / 'data')
         self.service = Sessions(self.store, self.root)
-        self.model = self.service.models.save(ModelConfig(name='Fixture', url='http://localhost:9001/v1', model='fixture'))
+        self.model = self.service.models.save(ModelConfig(name='Fixture',
+            generate=EndpointConfig(url='http://localhost:9001/v1', model='fixture'),
+            embedding=EndpointConfig(url='http://localhost:9001/v1', model='fixture-embedding')))
         self.session = 'case-1'
         self.service.open(self.session)
         self.queues = []
@@ -466,7 +468,9 @@ class ChatTests(unittest.TestCase):
     def test_chat_uses_selected_model_and_command_exposes_resume_tool(self):
         from langchain_core.messages import AIMessage
 
-        selected = self.service.models.save(ModelConfig(name='Selected', url='https://example.com/v1', model='shared', api_key='key'))
+        selected = self.service.models.save(ModelConfig(name='Selected',
+            generate=EndpointConfig(url='https://example.com/v1', model='shared', api_key='key'),
+            embedding=EndpointConfig(url='http://localhost:9001/v1', model='fixture-embedding')))
         message = self.service.submit_message(self.session, UserMessage(text='恢复', name=selected.name))
         with patch('chat_backend.agent.ChatOpenAI') as factory, patch('chat_backend.agent.create_agent') as graph:
             factory.return_value.invoke.return_value = AIMessage(content='{"mode":"command"}')
@@ -696,7 +700,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(item.status_code, 201)
         self.assertEqual(set(item.json()), {'id', 'name', 'kind'})
         model = self.client.post('/api/models',
-            json={'name': 'Fixture', 'url': 'http://localhost:9001/v1', 'model': 'fixture'}).json()
+            json={'name': 'Fixture', 'generate': {'url': 'http://localhost:9001/v1', 'model': 'fixture'},
+                  'embedding': {'url': 'http://localhost:9001/v1', 'model': 'fixture-embedding'}}).json()
         self.assertEqual(self.client.post(self.base + '/messages',
             json={'text': 'Explain', 'name': model['name'], 'attachment_ids': [item.json()['id']]}).status_code, 422)
         self.assertEqual(self.client.post(self.base + '/messages',
@@ -723,17 +728,21 @@ class ApiTests(unittest.TestCase):
                 json={'text': 'hello', 'name': 'missing'}).status_code, 404)
             self.assertEqual(self.snapshot()['messages'], [])
 
-        body = {'name': 'Local', 'url': 'http://localhost:9001/v1/', 'model': 'dev', 'api_key': 'private-key'}
+        body = {'name': 'Local',
+                'generate': {'url': 'http://localhost:9001/v1/', 'model': 'dev', 'api_key': 'private-key'},
+                'embedding': {'url': 'http://localhost:9001/v1', 'model': 'fixture-embedding'}}
         first = self.client.post('/api/models', json=body).json()
-        second = self.client.post('/api/models', json={'name': 'Remote', 'url': 'https://example.com/v1', 'model': 'remote'}).json()
-        self.assertEqual(set(first), {'name', 'url', 'model'})
-        self.assertEqual(first['url'], 'http://localhost:9001/v1')
+        second = self.client.post('/api/models', json={'name': 'Remote',
+            'generate': {'url': 'https://example.com/v1', 'model': 'remote'}, 'embedding': body['embedding']}).json()
+        self.assertEqual(set(first), {'name', 'generate', 'embedding'})
+        self.assertEqual(first['embedding'], body['embedding'])
+        self.assertEqual(first['generate']['url'], 'http://localhost:9001/v1')
         self.assertNotEqual(first['name'], second['name'])
         self.assertEqual(self.client.get('/api/models').json(), [first, second])
         replacement = create_app(Path(self.temp.name), responder=Echo())
         self.assertEqual([m.name for m in replacement.state.service.models.list()], [first['name'], second['name']])
-        updated = self.client.post('/api/models', json={**body, 'model': 'dev-v2'}).json()
-        self.assertEqual(updated, {**first, 'model': 'dev-v2'})
+        updated = self.client.post('/api/models', json={**body, 'generate': {**body['generate'], 'model': 'dev-v2'}}).json()
+        self.assertEqual(updated, {**first, 'generate': {**first['generate'], 'model': 'dev-v2'}})
         self.assertEqual(self.client.get('/api/models').json(), [updated, second])
         self.assertEqual((Path(self.temp.name) / 'models.sqlite3').stat().st_mode & 0o777, 0o600)
         invalid = self.client.post('/api/models', json={'model': '', 'api_key': 'never-echo'})
@@ -874,7 +883,9 @@ class WorkerIntegrationTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         store = Store(Path(temporary.name))
         service = Sessions(store, worker_module='tests.chat_worker_fixture')
-        model = service.models.save(ModelConfig(name='Fixture', url='http://localhost:9001/v1', model='fixture'))
+        model = service.models.save(ModelConfig(name='Fixture',
+            generate=EndpointConfig(url='http://localhost:9001/v1', model='fixture'),
+            embedding=EndpointConfig(url='http://localhost:9001/v1', model='fixture-embedding')))
         queue = AgentQueue(service, Echo())
         queue.start()
         session = 'worker-case'

@@ -31,9 +31,11 @@ Python packages are declared in `pyproject.toml` and locked in `uv.lock`:
 
 ## Setup
 
-### 1. Environment variables
+### 1. Model configuration
 
-Create a `.env` file in the repo root. A minimal setup only needs `OPENAI_API_KEY`; all other variables are optional but recommended for production use.
+For the Web backend, save a model profile with parallel `generate` and `embedding` objects through the [model configuration API](docs/chat-api.md). Each object has its own `url`, `model` and optional `api_key`. Both endpoints are required when creating a profile. The backend does not read `.env` or use model environment variables.
+
+For CLI runs, create a `.env` file in the repo root. A minimal setup only needs `OPENAI_API_KEY`; the other variables below are optional.
 
 ```bash
 # --- Required ---
@@ -61,7 +63,7 @@ LLM_TEMPERATURE=                         # Sampling temperature
 
 # --- Embedding (RAG) ---
 LLM_EMBEDDING_MODEL=    # Embedding model for RFC vector store
-LLM_EMBEDDING_BASE_URL= # Embedding endpoint (falls back to OPENAI_BASE_URL)
+LLM_EMBEDDING_BASE_URL= # Embedding endpoint (falls back to OPENAI_API_BASE, then OPENAI_BASE_URL)
 LLM_EMBEDDING_API_KEY=     # Embedding API key (falls back to OPENAI_API_KEY)
 
 # --- RAG cache ---
@@ -77,7 +79,7 @@ values below 1 are clamped to 1. These settings apply to both CLI and web
 generation. Shared DataModel generation must finish before family workers start.
 More workers increase concurrent API requests and local compilation load.
 
-**Why separate embedding config?** The RAG retriever (`rag.py`) uses `LLM_EMBEDDING_*` variables to create a FAISS vector store from the RFC. If your chat LLM provider doesn't support embeddings (e.g., some DeepSeek endpoints), you can point embeddings to a different provider by setting `LLM_EMBEDDING_BASE_URL` and `LLM_EMBEDDING_API_KEY`.
+**Why separate embedding config?** The RAG retriever (`core/rag.py`) creates a FAISS vector store from the RFC. Web model profiles use independent `generate` and `embedding` settings, allowing generation and retrieval to use different providers, including a local OpenAI-compatible embedding service. CLI runs use `LLM_EMBEDDING_*` for retrieval. The Web backend requires an explicit embedding configuration and does not fall back to CLI settings.
 
 ### 2. Install Python dependencies
 
@@ -385,8 +387,8 @@ node --test tests/test_log_viewer.mjs
 - **dotnet not found**: install a .NET SDK supporting .NET 8 and the .NET 8 runtime.
 - **Validator runtime configuration missing**: rerun `./setup.sh` to install the complete runtime, including `.deps.json` and `.runtimeconfig.json` files.
 - **RAG setup fails**: the pipeline still runs without RAG, but RFC grounding will be weaker. Ensure the RFC file exists and `faiss-cpu` is installed.
-- **OpenAI / API auth errors**: verify `OPENAI_API_KEY` in `.env`. If using a custom endpoint, check `OPENAI_BASE_URL`.
-- **Embedding API errors**: your chat LLM provider may not support embeddings. Set `LLM_EMBEDDING_BASE_URL` and `LLM_EMBEDDING_API_KEY` to point to a provider that does.
+- **OpenAI / API auth errors**: check the selected Web profile's `generate` address, model and key. For CLI runs, verify `OPENAI_API_KEY` and `OPENAI_BASE_URL` in `.env`.
+- **Embedding API errors**: check the selected Web profile's `embedding` model, address and key. CLI runs use `LLM_EMBEDDING_*`; choose an endpoint that supports embeddings.
 - **C# compilation errors**: inspect the .NET compiler output and the installed SDK APIs.
 - **Pipeline state corruption**: delete `logs/<protocol>/pipeline_state.json` and restart.
 

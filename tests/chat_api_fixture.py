@@ -6,7 +6,7 @@ import time
 import uvicorn
 
 from chat_backend.api import create_app
-from chat_backend.models import InputResponse, ModelConfig, StartRun, StepRequirement
+from chat_backend.models import EndpointConfig, InputResponse, ModelConfig, StartRun, StepRequirement
 from chat_backend.workflow import fallback_summary
 from core.run_lock import ROOT
 
@@ -52,7 +52,9 @@ def app():
     agent = FixtureAgent()
     application = create_app(Path(os.environ.get('PEACH_CHAT_TEST_DATA', tempfile.mkdtemp(prefix='peach-browser-'))), responder=agent, worker_module='tests.chat_worker_fixture')
     agent.service = application.state.service
-    agent.service.models.save(ModelConfig(name='Fixture', url='http://localhost:9001/v1', model='fixture'))
+    agent.service.models.save(ModelConfig(name='Fixture',
+        generate=EndpointConfig(url='http://localhost:9001/v1', model='fixture'),
+        embedding=EndpointConfig(url='http://localhost:9001/v1', model='fixture-embedding')))
     return application
 
 

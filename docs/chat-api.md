@@ -4,6 +4,8 @@
 
 ## 1. 模型配置
 
+分别配置聊天/生成模型和规范检索模型。发送消息只传配置的 `name`，后端会使用该配置中的两种模型。
+
 ### 1.1 读取模型配置
 
 **描述**
@@ -26,17 +28,19 @@
 
 | 状态 | 字段 | 说明 |
 | --- | --- | --- |
-| 200 | 响应体 | 模型列表。每项包含配置名称、地址和服务商模型名称。尚未配置时返回 `[]`。 |
+| 200 | 响应体 | 模型列表。每项包含 `name`、`generate` 和 `embedding`；不返回两种模型的 API Key。尚未配置时返回 `[]`。 |
 
 ```ts
-type ListModelsResponse = { name: string; url: string; model: string }[]
+type EndpointInfo = { url: string; model: string }
+type ModelInfo = { name: string; generate: EndpointInfo; embedding: EndpointInfo }
+type ListModelsResponse = ModelInfo[]
 ```
 
 ### 1.2 保存模型配置
 
 **描述**
 
-本地和外部模型都使用 OpenAI 兼容 API。保存时使用 `name` 区分配置。新名称创建配置，同名保存更新已有配置。生成任务和阶段总结沿用启动时所选模型的配置。
+本地和外部模型都使用 OpenAI 兼容 API。保存时使用 `name` 区分配置。新名称创建配置，同名保存更新已有配置。后端开始处理一条消息时读取所选配置，固定该轮使用的聊天模型和 embedding 模型；由该轮启动的生成任务沿用这份配置快照，阶段总结沿用其中的聊天模型。恢复任务使用恢复消息选择的配置。
 
 **URL**
 
@@ -47,23 +51,68 @@ type ListModelsResponse = { name: string; url: string; model: string }[]
 | 参数 | 位置 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `name` | body | 是 | 唯一配置名称，也是模型选择器的显示名称。 |
-| `url` | body | 是 | 服务商 API 地址。 |
-| `model` | body | 是 | 服务商识别的模型名称。 |
-| `api_key` | body | 否 | API Key。 |
+| `generate` | body | 是 | 聊天、生成及阶段总结使用的模型配置。 |
+| `generate.url` | body | 是 | OpenAI 兼容 API 基础地址，例如 `https://chat.example.com/v1`，不包含末尾的 `/chat/completions`。 |
+| `generate.model` | body | 是 | 聊天/生成服务识别的模型名称。 |
+| `generate.api_key` | body | 否 | 聊天/生成模型的密钥； |
+| `embedding` | body | 是 | 规范检索模型配置； |
+| `embedding.url` | body | 是 | Embedding 服务的 OpenAI 兼容 API 基础地址，不包含末尾的 `/embeddings`。 |
+| `embedding.model` | body | 是 | Embedding 服务识别的模型名称。 |
+| `embedding.api_key` | body | 否 | Embedding 服务的独立密钥；无需鉴权的服务可省略或传空字符串。 |
 
 ```ts
-type SaveModelBody = { name: string; url: string; model: string; api_key?: string }
+type EndpointConfig = { url: string; model: string; api_key?: string }
+type SaveModelBody = {
+  name: string
+  generate: EndpointConfig
+  embedding: EndpointConfig
+}
+```
+
+**请求示例**
+
+```json
+{
+  "name": "default",
+  "generate": {
+    "url": "https://chat.example.com/v1",
+    "model": "chat-model",
+    "api_key": "chat-api-key"
+  },
+  "embedding": {
+    "url": "https://embedding.example.com/v1",
+    "model": "embedding-model",
+    "api_key": "embedding-api-key"
+  }
+}
 ```
 
 **响应**
 
 | 状态 | 字段 | 说明 |
 | --- | --- | --- |
-| 200 | `name`、`url`、`model` | 已保存的配置。 |
-| 400、422 | `detail` | 配置值或请求结构无效。 |
+| 200 | `name`、`generate`、`embedding` | 已保存的配置，不包含 API Key。 |
+| 400 | `detail` | 配置值无效；缺少 embedding 且无已有值，或传入 `null` 时为 `Embedding configuration is required`。 |
+| 422 | `detail` | 请求结构、字段类型或长度无效，返回 `Invalid model configuration`。 |
 
 ```ts
-type SaveModelResponse = { name: string; url: string; model: string }
+type SaveModelResponse = ModelInfo
+```
+
+保存成功的响应示例；`GET /api/models` 返回由这类对象组成的数组：
+
+```json
+{
+  "name": "default",
+  "generate": {
+    "url": "https://chat.example.com/v1",
+    "model": "chat-model"
+  },
+  "embedding": {
+    "url": "https://embedding.example.com/v1",
+    "model": "embedding-model"
+  }
+}
 ```
 
 ## 2. 会话
@@ -183,7 +232,7 @@ type DeleteAttachmentResponse = void
 
 **描述**
 
-发送文本和本条消息所选模型。助手回复通过 SSE 接收。
+发送文本和本条消息所选配置的 `name`，无需单独传 embedding 参数。助手回复通过 SSE 接收。
 
 **URL**
 
@@ -206,7 +255,8 @@ type SendMessageBody = { text: string; name: string }
 | 状态 | 字段 | 说明 |
 | --- | --- | --- |
 | 202 | `id` | 已接受的消息 ID。 |
-| 400、422 | `detail` | 文本或请求结构无效。 |
+| 400 | `detail` | 文本为空；或所选旧配置尚未补齐 embedding，返回 `Embedding configuration is required`。 |
+| 422 | `detail` | 文本长度、字段类型或请求结构无效。 |
 | 404 | `detail` | 会话或所选模型不存在。 |
 
 ```ts
