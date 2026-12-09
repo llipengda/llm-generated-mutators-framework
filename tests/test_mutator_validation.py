@@ -7,7 +7,54 @@ from typing import cast
 import unittest
 
 from core.mutator_codegen import PacketMutatorPlan
-from core.mutator_validation import collect_issues, parse_report, validate_report
+from core.mutator_validation import collect_issues, deduplicate_issue_log, parse_report, validate_report
+
+
+class IssueLogDeduplicationTests(unittest.TestCase):
+    header = "Mutator: M\nStatus: ERROR\nCount: 100\n\nReplay:\nOriginalCrackOutput:\nfull tree\n" + "=" * 80 + "\n"
+
+    def record(self, iteration: int, *, seed: str = "a.raw", element: str = "root.value",
+               message: str = "bad value\n   at M.MutateCore()") -> str:
+        return (f"DataFile: {seed}\nElement: {element}\nIteration: {iteration}\n"
+                f"Message: {message}\n\n")
+
+    def test_repeated_records_keep_replay_counts_iterations_and_stack(self) -> None:
+        text = self.header + "".join(self.record(i) for i in range(1, 101))
+        result = deduplicate_issue_log(text)
+        self.assertTrue(result.startswith(self.header))
+        self.assertEqual(result.count("at M.MutateCore()"), 1)
+        self.assertIn("Occurrences: 100\n", result)
+        self.assertIn("Iterations: " + ", ".join(map(str, range(1, 101))), result)
+        self.assertEqual(deduplicate_issue_log(result), result)
+
+    def test_different_seed_field_message_or_stack_are_not_merged(self) -> None:
+        records = [self.record(1), self.record(2, seed="b.raw"),
+                   self.record(3, element="root.other"), self.record(4, message="other error"),
+                   self.record(5, message="bad value\n   at M.supportedDataElement()")]
+        text = self.header + "".join(records)
+        self.assertEqual(deduplicate_issue_log(text), text)
+        result = deduplicate_issue_log(text + self.record(6))
+        self.assertIn("Occurrences: 2", result)
+        for record in records[1:]:
+            self.assertIn(record, result)
+
+    def test_unknown_or_partially_malformed_format_is_preserved(self) -> None:
+        for text in ("unknown log", self.header + "unrecognized content",
+                     self.header + self.record(1) + self.record(2) + "DataFile: broken\n"):
+            with self.subTest(text=text):
+                self.assertEqual(deduplicate_issue_log(text), text)
+
+    def test_collection_deduplicates_without_changing_original_file(self) -> None:
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / "error").mkdir()
+            path = directory / "error/M.log"
+            text = self.header + self.record(1) + self.record(2)
+            path.write_text(text)
+            results = parse_report("Mutator Test Results:\n[N] M TOTAL=2 PASS=0 FAIL=0 ERROR=2 UNCHANGED=0\n")
+            issues = collect_issues(results, directory)
+            self.assertIn("Occurrences: 2", issues[0].evidence)
+            self.assertEqual(path.read_text(), text)
 
 
 class MutatorReportTests(unittest.TestCase):
