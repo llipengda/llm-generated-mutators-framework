@@ -126,6 +126,31 @@
 .pc-upload { font-size: 12px; display: flex; gap: 8px; align-items: center; margin: 5px 0; flex-wrap: wrap; }
 .pc-error, .pc-question [role=alert] { color: #b91c1c; font-size: 12px; margin: 6px 0; }
 .pc-artifacts button { display: block; text-align: left; font-size: 11px; width: 100%; margin-top: 4px; overflow-wrap: anywhere; }
+.pc-modal-backdrop { position: fixed; inset: 0; background: rgba(24, 34, 51, 0.36); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 1000; }
+.pc-modal { box-sizing: border-box; width: 100%; max-width: 460px; max-height: 90vh; overflow: auto; background: #fff; color: #24344b; border: 1px solid #dce2eb; border-radius: 8px; padding: 16px; box-shadow: 0 12px 32px rgba(20, 34, 56, 0.18); font: 14px/1.65 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; text-align: left; }
+.pc-modal * { box-sizing: border-box; }
+.pc-modal button, .pc-modal input { font: inherit; }
+.pc-modal button { cursor: pointer; border: 1px solid #dce2eb; border-radius: 5px; background: #fff; padding: 5px 10px; color: inherit; }
+.pc-modal button:hover:not(:disabled) { background: #edf2fb; }
+.pc-modal button:disabled { cursor: default; opacity: .45; }
+.pc-modal .pc-primary { color: #fff; background: #315fba; border-color: #315fba; }
+.pc-modal .pc-primary:hover:not(:disabled) { background: #254e9f; }
+.pc-modal-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.pc-modal-header h3 { margin: 0; font-size: 15px; }
+.pc-modal-header button { border: 0; padding: 2px 7px; font-size: 16px; line-height: 1.2; }
+.pc-modal-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.pc-modal-tabs button { font-size: 12px; padding: 3px 8px; }
+.pc-modal .pc-tab-active { background: #edf3ff; border-color: #315fba; color: #315fba; font-weight: 500; }
+.pc-modal-form { display: flex; flex-direction: column; gap: 10px; }
+.pc-fieldset { border: 1px solid #dce2eb; border-radius: 6px; padding: 10px 12px; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.pc-fieldset legend { display: flex; align-items: center; gap: 10px; font-size: 12px; font-weight: 600; color: #788598; padding: 0 4px; }
+.pc-modal .pc-inline-link { border: 0; background: transparent; padding: 0; font-size: 12px; font-weight: 400; color: #315fba; }
+.pc-modal .pc-inline-link:hover { background: transparent; text-decoration: underline; }
+.pc-field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.pc-field span { color: #788598; }
+.pc-field input { width: 100%; padding: 6px 8px; border: 1px solid #dce2eb; border-radius: 4px; background: #fff; color: #24344b; font-size: 13px; }
+.pc-field input:focus-visible { outline: 2px solid #315fba; outline-offset: 1px; }
+.pc-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 @media (max-width: 480px) {
   .pc-header, .pc-messages { padding: 12px; }
   .pc-composer { padding: 10px; }

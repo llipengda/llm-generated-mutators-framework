@@ -8,6 +8,8 @@ export interface PipelineChatProps {
   apiBaseUrl?: string;
   sessionId?: string;
   request?: RequestAdapter;
+  modelRefreshKey?: number;
+  preferredModel?: string;
   onSessionCreated?: (sessionId: string) => void;
   onCompleted?: (run: Run) => void;
   onDataModelChange?: (previews: DataModelPreview[]) => void;
@@ -24,7 +26,7 @@ const suggestedQuestions = ['协议规范文档是什么？', '合法数据包�
 const labels: Record<string, string> = {starting: '启动中', running: '执行中', waiting_input: '等待回答', stopping: '正在停止', completed: '已完成', failed: '失败', stopped: '已停止', interrupted: '已中断', skipped: '已跳过'};
 const upsert = <T extends {id: string}>(items: T[], item: T): T[] => items.some(i => i.id === item.id) ? items.map(i => i.id === item.id ? item : i) : [...items, item];
 
-export function PipelineChat({apiBaseUrl = '/api', sessionId, request, onSessionCreated, onCompleted, onDataModelChange, onClose}: PipelineChatProps) {
+export function PipelineChat({apiBaseUrl = '/api', sessionId, request, modelRefreshKey, preferredModel, onSessionCreated, onCompleted, onDataModelChange, onClose}: PipelineChatProps) {
   const client = useMemo(() => new ChatClient(apiBaseUrl, request), [apiBaseUrl, request]);
   const [generatedId] = useState(() => sessionId ?? crypto.randomUUID());
   const id = sessionId ?? generatedId;
@@ -48,15 +50,18 @@ export function PipelineChat({apiBaseUrl = '/api', sessionId, request, onSession
 
   useEffect(() => {
     const controller = new AbortController();
-    setModels([]);
-    setSelectedModel('');
     void client.models(controller.signal).then(result => {
-      if (!controller.signal.aborted) setModels(result);
+      if (controller.signal.aborted) return;
+      setModels(result);
+      setSelectedModel(current => {
+        if (preferredModel && result.some(m => m.name === preferredModel)) return preferredModel;
+        return result.some(m => m.name === current) ? current : '';
+      });
     }).catch(error => {
       if (!controller.signal.aborted) setError(String(error));
     });
     return () => controller.abort();
-  }, [client]);
+  }, [client, modelRefreshKey, preferredModel]);
 
   useEffect(() => {
     setError(''); setSnapshot(undefined); setMessages([]); setArtifact(null); setUploads([]); setText('');

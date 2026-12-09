@@ -1,6 +1,9 @@
 export type RequestAdapter = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 export interface Attachment { id: string; name: string; kind: 'spec' | 'seed' }
-export interface Model { name: string }
+export interface EndpointInfo { url: string; model: string }
+export interface EndpointConfig { url: string; model: string; api_key?: string }
+export interface ModelConfig { name: string; generate: EndpointConfig; embedding: EndpointConfig }
+export interface Model { name: string; generate?: EndpointInfo; embedding?: EndpointInfo | null }
 export interface Run { id: string; protocol: string; status: string; activity?: string; progress?: number }
 export interface Message { id: string; role: 'user' | 'assistant'; text: string; status?: string; summary?: true }
 export interface DataModelPreview { packet_type: string; xml: string; validated: boolean }
@@ -30,6 +33,14 @@ export class ChatClient {
   url(session: string, suffix = '') { return `${this.base.replace(/\/$/, '')}/sessions/${encodeURIComponent(session)}${suffix}`; }
   models(signal: AbortSignal) {
     return this.json<Model[]>(`${this.base.replace(/\/$/, '')}/models`, {signal});
+  }
+  saveModel(config: ModelConfig, signal?: AbortSignal) {
+    return this.json<Model>(`${this.base.replace(/\/$/, '')}/models`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(config),
+      signal,
+    });
   }
   async json<T>(url: string, init?: RequestInit): Promise<T> {
     const response = await this.request(url, { credentials: 'same-origin', ...init });

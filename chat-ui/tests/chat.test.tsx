@@ -2,7 +2,8 @@ import {act, fireEvent, render, screen, waitFor, within} from '@testing-library/
 import {describe, expect, it, vi} from 'vitest';
 import {useState} from 'react';
 import {PipelineChat} from '../src/PipelineChat';
-import type {ChatEvent, RequestAdapter, Snapshot} from '../src/client';
+import {ModelConfigModal} from '../src/ModelConfigModal';
+import type {ChatEvent, ModelConfig, RequestAdapter, Snapshot} from '../src/client';
 
 const state = {run: null, attachments: [], datamodels: [], artifact: null};
 function backend(snapshot: object = state, messages: object[] = [], models = [{name: 'Fixture'}]) {
@@ -12,6 +13,14 @@ function backend(snapshot: object = state, messages: object[] = [], models = [{n
   const sent: {url: string; init?: RequestInit}[] = [];
   const request = vi.fn<RequestAdapter>(async (url, init) => {
     const path = String(url); sent.push({url: path, init});
+    if (path.endsWith('/models') && init?.method === 'POST') {
+      const saved = JSON.parse(String(init.body));
+      return Response.json({
+        name: saved.name,
+        generate: {url: saved.generate.url, model: saved.generate.model},
+        embedding: {url: saved.embedding.url, model: saved.embedding.model},
+      });
+    }
     if (path.endsWith('/models')) return Response.json(models);
     if (path.endsWith('/events')) return new Response(new ReadableStream({start(controller) {
       stream = controller;
@@ -308,5 +317,27 @@ describe('PipelineChat', () => {
     await act(async () => api.reconnect(snapshot));
     await waitFor(() => expect(api.sent.filter(entry => entry.url.endsWith('/events'))).toHaveLength(2));
     expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('allows configuring a new model profile via ModelConfigModal', async () => {
+    const onSave = vi.fn<(config: ModelConfig) => Promise<void>>(async () => {});
+    const onClose = vi.fn();
+    render(<ModelConfigModal models={[]} onSave={onSave} onClose={onClose}/>);
+    const dialog = screen.getByRole('dialog', {name: '配置模型'});
+    const inputs = within(dialog).getAllByRole('textbox');
+    fireEvent.change(inputs[0], {target: {value: 'default'}});
+    fireEvent.change(inputs[1], {target: {value: 'https://api.example.com/v1'}});
+    fireEvent.change(inputs[2], {target: {value: 'gpt-5.4'}});
+    const passwordInputs = dialog.querySelectorAll('input[type="password"]');
+    fireEvent.change(passwordInputs[0], {target: {value: 'sk-test'}});
+    fireEvent.click(within(dialog).getByRole('button', {name: '复用生成 URL 和 Key'}));
+    fireEvent.change(inputs[4], {target: {value: 'text-embedding-3-small'}});
+    fireEvent.click(within(dialog).getByRole('button', {name: '保存'}));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave).toHaveBeenCalledWith({
+      name: 'default',
+      generate: {url: 'https://api.example.com/v1', model: 'gpt-5.4', api_key: 'sk-test'},
+      embedding: {url: 'https://api.example.com/v1', model: 'text-embedding-3-small', api_key: 'sk-test'},
+    });
   });
 });
