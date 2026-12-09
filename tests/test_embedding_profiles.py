@@ -197,18 +197,23 @@ class EmbeddingProfileTests(unittest.TestCase):
             EmbeddingEndpoint('selected-embedding', EMBEDDING['url'], SecretStr('')))
         environment = {'LLM_MODEL': 'cli-model', 'LLM_TEMPERATURE': '0.2',
                        'LLM_PEACH_MODEL': 'cli-peach', 'LLM_DIAGNOSER_MODEL': 'cli-diagnoser',
-                       'LLM_REASONING_FORMAT': 'cli-reasoning'}
+                       'LLM_REASONING_FORMAT': 'cli-reasoning',
+                       'LLM_THINKING_TYPE': 'enabled', 'LLM_REASONING_EFFORT': 'low'}
         with patch.dict(os.environ, environment), patch.object(chat_endpoint, 'worker_chat_endpoint', selected):
             config = AgentConfig()
             self.assertEqual(config.model, 'selected-generate')
             self.assertEqual(config.temperature, 0.7)
             self.assertIsNone(config.reasoning_format)
+            self.assertIsNone(config.thinking_type)
+            self.assertIsNone(config.reasoning_effort)
             self.assertEqual(_default_llm_model(), 'selected-generate')
         with patch.dict(os.environ, environment), patch.object(chat_endpoint, 'worker_chat_endpoint', None):
             config = AgentConfig()
             self.assertEqual(config.model, 'cli-model')
             self.assertEqual(config.temperature, 0.2)
             self.assertEqual(config.reasoning_format, 'cli-reasoning')
+            self.assertEqual(config.thinking_type, 'enabled')
+            self.assertEqual(config.reasoning_effort, 'low')
             self.assertEqual(_default_llm_model(), 'cli-diagnoser')
 
     def test_worker_restores_selected_endpoints_without_loading_dotenv(self):

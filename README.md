@@ -47,6 +47,8 @@ LLM_MODEL=                            # Model for chat completion
 LLM_TEMPERATURE=                         # Sampling temperature
 # For OpenAI-compatible local models returning `reasoning_content`:
 # LLM_REASONING_FORMAT=deepseek         # Sends {"reasoning_format":"deepseek"}; also prints it
+# LLM_THINKING_TYPE=enabled            # Provider thinking switch: enabled / disabled
+# LLM_REASONING_EFFORT=low              # Provider-specific effort (ECNU: low / high / max)
 # LLM_PRINT_REASONING=1                 # Print returned reasoning_content without sending a format
 
 # Peach-specific model overrides (fall back to LLM_MODEL / LLM_TEMPERATURE above)
@@ -63,6 +65,7 @@ LLM_TEMPERATURE=                         # Sampling temperature
 
 # --- Embedding (RAG) ---
 LLM_EMBEDDING_MODEL=    # Embedding model for RFC vector store
+LLM_EMBEDDING_CHUNK_SIZE=64 # Max texts per embedding request (ECNU small: 32)
 LLM_EMBEDDING_BASE_URL= # Embedding endpoint (falls back to OPENAI_API_BASE, then OPENAI_BASE_URL)
 LLM_EMBEDDING_API_KEY=     # Embedding API key (falls back to OPENAI_API_KEY)
 

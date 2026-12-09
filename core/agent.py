@@ -43,6 +43,12 @@ def _env_reasoning_format() -> str | None:
     return value or None
 
 
+def _env_chat_option(name: str) -> str | None:
+    if chat_endpoint.worker_chat_endpoint is not None:
+        return None
+    return os.environ.get(name, "").strip() or None
+
+
 @dataclass
 class AgentConfig:
     model: str = field(
@@ -54,6 +60,8 @@ class AgentConfig:
         default_factory=lambda: _env_float("LLM_TEMPERATURE", 0.7)
     )
     reasoning_format: str | None = field(default_factory=_env_reasoning_format)
+    thinking_type: str | None = field(default_factory=lambda: _env_chat_option("LLM_THINKING_TYPE"))
+    reasoning_effort: str | None = field(default_factory=lambda: _env_chat_option("LLM_REASONING_EFFORT"))
     system_prompt: str = system_prompts.default()
     language: str = "en"
 
@@ -111,10 +119,18 @@ def build_agent_graph(
     endpoint = chat_endpoint.worker_chat_endpoint
     # The local OpenAI-compatible endpoint expects this as a top-level
     # chat-completions body field, which ChatOpenAI exposes via extra_body.
-    extra_body = {"reasoning_format": config.reasoning_format} if config.reasoning_format is not None else None
+    extra_body: dict[str, object] = {}
+    if config.reasoning_format is not None:
+        extra_body["reasoning_format"] = config.reasoning_format
+    if config.thinking_type is not None:
+        if config.thinking_type not in {"enabled", "disabled"}:
+            raise ValueError("LLM_THINKING_TYPE must be enabled or disabled")
+        extra_body["thinking"] = {"type": config.thinking_type}
+    if config.reasoning_effort is not None:
+        extra_body["reasoning_effort"] = config.reasoning_effort
     options: chat_endpoint.ChatEndpointOptions = endpoint.options() if endpoint else {}
     llm = ChatOpenAI(temperature=config.temperature, model=endpoint.model if endpoint else config.model,
-                    extra_body=extra_body, **options)
+                    extra_body=extra_body or None, **options)
     rfc_search = make_rfc_search(retriever)
     selected_read_files = None if read_files is None else tuple(read_files)
     selected_write_files = None if write_files is None else tuple(write_files)

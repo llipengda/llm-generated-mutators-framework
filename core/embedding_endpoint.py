@@ -24,6 +24,11 @@ class EmbeddingEndpoint:
     model: str
     url: str
     api_key: SecretStr
+    chunk_size: int = 64
+
+    def __post_init__(self) -> None:
+        if self.chunk_size < 1:
+            raise ValueError('Embedding chunk_size must be positive')
 
     def options(self) -> EmbeddingEndpointOptions:
         has_key = bool(self.api_key.get_secret_value())
@@ -47,7 +52,7 @@ class EmbeddingEndpoint:
             # RFCs are already chunked; compatible servers must receive text, not OpenAI token IDs.
             'check_embedding_ctx_length': False,
             # Bound batches of 800-character RFC chunks even without token-based splitting.
-            'chunk_size': 64,
+            'chunk_size': self.chunk_size,
         }
 
     @classmethod
@@ -55,6 +60,7 @@ class EmbeddingEndpoint:
         import os
 
         return cls(
+            chunk_size=int(os.environ.get('LLM_EMBEDDING_CHUNK_SIZE', '64') or '64'),
             model=os.environ.get('LLM_EMBEDDING_MODEL', 'text-embedding-ada-002'),
             url=(os.environ.get('LLM_EMBEDDING_BASE_URL')
                  or os.environ.get('OPENAI_API_BASE')
