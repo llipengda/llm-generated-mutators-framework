@@ -2,6 +2,18 @@
 
 This file provides guidance to Codex (Codex.ai/code) when working with code in this repository.
 
+## Shared source
+
+`shared/` is the pinned `fuzz-agent-core` submodule. Initialize it with
+`git submodule update --init --recursive` before setup. For a path linked into
+`shared/`, edit the standalone Core checkout and follow `shared/README.md` to
+update the parent pins. Keep local files, tests and runtime data in this
+repository. Preserve relative links when editing mixed package directories.
+Core owns the chat backend and both model policies. The CLI entry point uses
+`model_config.use_policy("cli")`. Web API and worker entry points use
+`model_config.use_policy("web")`. Keep CLI environment lookup in Core's
+`core/model_config_cli.py`. A Web worker uses its selected profile for both endpoints.
+
 ## Project overview
 
 LLM-assisted generator that reads one or more RFCs (PDF/text) via RAG, prompts an LLM to produce protocol-aware C# fuzzing code, and iteratively validates/fixes the output for **Peach**.
@@ -30,8 +42,8 @@ uv run python main.py --protocol someip --seed-dir seeds/someip \
 
 # Peach sanity checks
 uv run python -m core.datamodel_dsl mqtt --check
-./tests/datamodel/run_datamodel_test.sh mqtt seeds/mqtt
-./tests/peach_mutator/run_peach_mutator_test.sh mqtt seeds/mqtt
+./scripts/validation/validate_datamodel.sh mqtt seeds/mqtt
+./scripts/validation/validate_mutators.sh mqtt seeds/mqtt
 
 # Generate native Peach fuzzing bundles
 ./peach_gen.sh mqtt
@@ -93,7 +105,7 @@ reasons. See `docs/mutator-assessment.md`. Missing required methods must fail co
 - **Pipeline state**: Persisted to `logs/<proto>/pipeline_state.json` (gitignored) alongside tool lifecycle logs. Contains `packet_types`, `data_type_analysis`, and `token_usage_*`. Atomic writes via temp file + `os.replace()`. Older `.pipeline_state/<proto>.json` files are migrated automatically. On startup, if a saved state exists for the protocol, the user is asked whether to resume or start fresh.
 - **Agent tools**: Agents get scoped file/DSL tools, CoreCLR DLL reflection, C# 12 compilation (`dotnet`), data validation, and RFC search as required by each step. Each pipeline run shares exact RFC lookup results for its index. While generating the shared model, it may warm the cache with the family queries already present in the manifest. Agents receive passages only when they request them.
 - **DSL source of truth**: DataModel agents must read `agent-reference/peach-dsl.md`, write only generated DSL modules, and validate them with `Validate_Peach_DSL_Module` / `Validate_Peach_DSL`. Peach runtime scripts continue to consume the compiled `datamodel.xml`.
-- **DataModel report conversion**: `tests/datamodel/run_datamodel_test.sh` converts Peach validator report nodes to compact DSL-path text in `datamodel_error_report.txt` immediately after validation. When every `@PacketUnion` candidate is rejected solely by its `packet_type` token, the converter keeps only the candidate that parsed furthest (first on ties); ordinary Unions are not filtered this way. The converter otherwise does not analyze, rank, deduplicate, or filter failures; the diagnosis agent performs root-cause analysis and writes `datamodel_diagnosis.json`. Issues default to `datamodel` in legacy reports. For `custom_data_element` issues the repair agent may patch only the diagnosed existing C# sources. The host recompiles the plugin, checks its registrations and reruns DataModel validation before diagnosing any remaining DSL failures.
+- **DataModel report conversion**: `scripts/validation/validate_datamodel.sh` converts Peach validator report nodes to compact DSL-path text in `datamodel_error_report.txt` immediately after validation. When every `@PacketUnion` candidate is rejected solely by its `packet_type` token, the converter keeps only the candidate that parsed furthest (first on ties); ordinary Unions are not filtered this way. The converter otherwise does not analyze, rank, deduplicate, or filter failures; the diagnosis agent performs root-cause analysis and writes `datamodel_diagnosis.json`. Issues default to `datamodel` in legacy reports. For `custom_data_element` issues the repair agent may patch only the diagnosed existing C# sources. The host recompiles the plugin, checks its registrations and reruns DataModel validation before diagnosing any remaining DSL failures.
 - **Peach SDK**: `setup.sh` publishes the full .NET 8 runtime into `peach/sdk/`, including validators, dependencies and runtime configurations. `PEACH_SDK_DIR` can override this location. `dotnet_tools.py` uses CoreCLR and loads the SDK at import time; setup must run first. The `codex/legacy-support` branch preserves the prior backend.
 - **Token tracking**: Each `call_agent()` creates a local `TokenUsageTracker` (per-invocation, thread-safe). Tracks `prompt_tokens`, `completion_tokens`, `cached_tokens`, and `calls` (LLM API invocations). Summarized at pipeline end.
 - **Model configuration**: CLI runs use environment variables: `LLM_PEACH_MODEL` / `LLM_PEACH_TEMPERATURE` override `LLM_MODEL` / `LLM_TEMPERATURE`, defaulting to `gpt-5.4` / 0.7. Web profiles use parallel `generate` and `embedding` objects, each with its own URL, model and credentials. Both endpoints must be configured before use; there is no Web environment fallback. Freeze the selected profile when message processing starts and pass that snapshot to the generation worker. Never expose credentials in public model responses, run records, events or checkpoints.
@@ -148,7 +160,7 @@ Do not assign MutatedValue directly or manually toggle TypeTransform in generate
 ### Validators — how verification works
 
 Each validator is a C# console app in `llm/Validations/`. Shell scripts in
-`tests/` invoke `core.peach_runtime`, which runs them locally with `dotnet` in
+`scripts/validation/` invoke `core.peach_runtime`, which runs them locally with `dotnet` in
 isolated temporary runtime directories. Only the current protocol's plugins
 are staged. `PEACH_LOG_DIR` directs cleanup and NLog to persistent per-protocol
 logs. DataModel uses `[PASS]`/`[FAIL]`/`[ERROR]`; Mutator uses `[P]`/`[N]`/`[-]` with per-class iteration counts.
@@ -160,7 +172,7 @@ logs. DataModel uses `[PASS]`/`[FAIL]`/`[ERROR]`; Mutator uses `[P]`/`[N]`/`[-]`
 4. Logs written to `/logs/<filename>.log`; deleted on pass
 
 ```
-Usage: run_datamodel_test.sh <proto> <seed_dir>
+Usage: scripts/validation/validate_datamodel.sh <proto> <seed_dir>
 → dotnet Peach.LLM.Validations.DataModel.dll datamodel.xml <proto>_packet_array <seed_dir>
 ```
 
@@ -174,7 +186,7 @@ Usage: run_datamodel_test.sh <proto> <seed_dir>
 7. Has a replay mechanism that retries failures to produce minimal repro `.raw` files
 
 ```
-Usage: run_peach_mutator_test.sh <proto> <seed_dir>
+Usage: scripts/validation/validate_mutators.sh <proto> <seed_dir>
 → core.mutator_codegen compiles only active manifest partial source pairs → DLL
 → dotnet Peach.LLM.Validations.Mutator.dll datamodel.xml <seed_dir> <proto>_packet_array
 ```

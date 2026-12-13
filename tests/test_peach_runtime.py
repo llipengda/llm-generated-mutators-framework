@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import subprocess
 import os
+import shlex
 import shutil
 import tempfile
 import unittest
@@ -276,7 +277,11 @@ namespace Smoke {
             self.assertEqual(status, 23)
             self.assertEqual((logs / "summary.log").read_text(), "Mutator Test Results:\n[N] Current\n")
             self.assertEqual((logs / "replay" / "mutated.raw").read_bytes(), b"replay")
-            self.assertIn("core.peach_runtime crack tftp --verbose", (logs / "error" / "Current.log").read_text())
+            expected = shlex.join([
+                "python", "-c", "from core.peach_runtime import main; raise SystemExit(main())",
+                "crack", "tftp", "--verbose",
+            ])
+            self.assertIn(expected, (logs / "error" / "Current.log").read_text())
 
     def test_include_paths_are_staged_without_wrapper_self_reference(self) -> None:
         with tempfile.TemporaryDirectory(prefix="peach include test ") as temporary:
@@ -356,9 +361,9 @@ namespace Smoke {
             environment["PATH"] = str(commands) + os.pathsep + environment.get("PATH", "")
             environment["PEACH_TEST_ARGUMENTS"] = str(output)
             cases = [
-                ("tests/peach_mutator/run_peach_mutator_test.sh", ["TFTP", seeds.name, "OnlyMutator"],
+                ("scripts/validation/validate_mutators.sh", ["TFTP", seeds.name, "OnlyMutator"],
                  ["mutator", "tftp", str(seeds), "OnlyMutator"]),
-                ("tests/datamodel/run_datamodel_test.sh", ["TFTP", seeds.name, datamodel.name, "model", "log files"],
+                ("scripts/validation/validate_datamodel.sh", ["TFTP", seeds.name, datamodel.name, "model", "log files"],
                  ["datamodel", "tftp", str(seeds), str(datamodel), "model", str(caller / "log files")]),
             ]
             for script, arguments, expected in cases:

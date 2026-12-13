@@ -1,4 +1,5 @@
 import click
+from core import model_config
 from core.config import build_config_from_args, load_env
 from core.log import log_session
 from core.run_lock import RunLock, ROOT
@@ -16,7 +17,7 @@ def main(
     rfc_paths: list[str],
     language: str,
 ):
-    with RunLock(), log_session(protocol):
+    with RunLock(), model_config.use_policy("cli"), log_session(protocol):
         marker = (ROOT / "logs" / protocol.lower() / "chat_run_id").resolve()
         if marker.is_relative_to((ROOT / "logs").resolve()):
             marker.unlink(missing_ok=True)

@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 from click.testing import CliRunner
 
 import core.config as config_module
+from core import chat_endpoint
 from main import main
 
 
@@ -49,14 +50,20 @@ class ConfigTests(unittest.TestCase):
         pipeline_factory = Mock(return_value=pipeline)
         pipeline_module = ModuleType("pipeline.peach")
         setattr(pipeline_module, "PeachPipeline", pipeline_factory)
+        selected: list[str] = []
         with patch.dict("sys.modules", {"pipeline.peach": pipeline_module}), \
-            patch("main.load_env"), patch("main.log_session", return_value=nullcontext()):
+            patch.dict(os.environ, {"LLM_MODEL": "cli-fixture"}, clear=True), \
+            patch("main.load_env", side_effect=lambda: selected.append(chat_endpoint.model_defaults().model)), \
+            patch("main.log_session", return_value=nullcontext()):
             result = CliRunner().invoke(main, [
                 "--protocol", "mqtt", "--seed-dir", "seeds/mqtt",
                 "--rfc-path", "rfc/one.pdf", "--rfc-path", "rfc/two.pdf",
                 "--language", "zh-CN",
             ])
         self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(selected, ["cli-fixture"])
+        with self.assertRaises(chat_endpoint.ModelNotConfigured):
+            chat_endpoint.model_defaults()
         pipeline_factory.assert_called_once_with()
         pipeline.assert_called_once_with()
         self.assertEqual(config_module.get_rfc_paths(), ["rfc/one.pdf", "rfc/two.pdf"])

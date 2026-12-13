@@ -12,6 +12,7 @@ from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 
 import core.config as config_module
+from core import model_config
 from core.agent import AgentConfig, build_agent_graph
 from core.datamodel_diagnoser import add_llm_judgment, build_parser, prepare_llm_report
 from core.language import language_instructions
@@ -41,6 +42,7 @@ class AgentLanguageTests(unittest.TestCase):
     def setUp(self) -> None:
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
+        self.stack.enter_context(model_config.use_policy("cli"))
         self.stack.enter_context(patch.object(config_module, "config", None))
         config_module.build_config_from_args("mqtt", "seeds/mqtt", [], language="zh-CN")
 

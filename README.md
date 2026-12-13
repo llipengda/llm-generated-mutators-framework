@@ -19,6 +19,17 @@ Python packages are declared in `pyproject.toml` and locked in `uv.lock`:
 
 ## Project structure
 
+The Git submodule at [shared/](shared) pins a version of `fuzz-agent-core`.
+Clone with `--recurse-submodules` or run `git submodule update --init --recursive`
+before setup. The checkout needs symbolic link support. The existing package
+paths combine shared links with local files. The CLI, UI, test suites, examples
+for individual protocols and local data belong to this project.
+
+Edit linked files in the standalone Core checkout. After committing there,
+`uv run --no-project pin.py --apply` in Core stages the updated version in
+both local parent repositories. See [Core maintenance](shared/README.md)
+for version selection and local-only setups.
+
 - `core/` — runtime core for configuration, agents, RAG, tools, UI,
   logging, state, and typed tool results.
 - `pipeline/` — Peach pipeline orchestration and step implementations.
@@ -32,6 +43,11 @@ Python packages are declared in `pyproject.toml` and locked in `uv.lock`:
 ## Setup
 
 ### 1. Model configuration
+
+Both projects share the full chat backend and both model policies in Core.
+The entry point selects the policy at startup. The CLI passes `"cli"`, while
+the Web API and its workers pass `"web"`. Existing launch commands work
+without a separate selector file or additional flags.
 
 For the Web backend, save a model profile with parallel `generate` and `embedding` objects through the [model configuration API](docs/chat-api.md). Each object has its own `url`, `model` and optional `api_key`. Both endpoints are required when creating a profile. The backend does not read `.env` or use model environment variables.
 
@@ -236,13 +252,13 @@ llm/peach/<proto>/
 Datamodel validation:
 
 ```bash
-./tests/datamodel/run_datamodel_test.sh mqtt seeds/mqtt
+./scripts/validation/validate_datamodel.sh mqtt seeds/mqtt
 ```
 
 Mutator sanity:
 
 ```bash
-./tests/peach_mutator/run_peach_mutator_test.sh mqtt seeds/mqtt
+./scripts/validation/validate_mutators.sh mqtt seeds/mqtt
 ```
 
 Mutator iterations are `PASS` only when the serialized packet changes and the

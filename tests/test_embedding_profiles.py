@@ -21,7 +21,7 @@ from langchain_openai import OpenAIEmbeddings
 from pydantic import SecretStr
 
 from core.embedding_endpoint import EmbeddingEndpoint
-from core import chat_endpoint
+from core import chat_endpoint, model_config
 from core.chat_endpoint import ChatEndpoint
 from chat_backend import wire
 from chat_backend import worker
@@ -181,6 +181,7 @@ class EmbeddingProfileTests(unittest.TestCase):
             os.environ['LLM_EMBEDDING_API_KEY'] = 'updated-environment-key'
             self.assertEqual(profiles.endpoint(CHAT['name']), selected)
 
+    @model_config.use_policy("cli")
     def test_cli_embedding_environment_defaults_remain_available(self):
         with patch.dict(os.environ, {'OPENAI_BASE_URL': 'http://default.example/v1',
                                     'OPENAI_API_KEY': 'default-embedding-secret'}, clear=True):
@@ -189,6 +190,7 @@ class EmbeddingProfileTests(unittest.TestCase):
         self.assertEqual(selected.url, 'http://default.example/v1')
         self.assertEqual(selected.api_key.get_secret_value(), 'default-embedding-secret')
 
+    @model_config.use_policy("cli")
     def test_worker_agent_model_defaults_ignore_environment_but_cli_retains_it(self):
         from core.agent import AgentConfig
         from core.datamodel_diagnoser import _default_llm_model
@@ -249,6 +251,7 @@ class EmbeddingProfileTests(unittest.TestCase):
              patch('dotenv.load_dotenv', side_effect=AssertionError('Worker must not load .env')), \
              patch.object(chat_endpoint, 'worker_chat_endpoint', None):
             worker.main()
+            self.assertIsNone(chat_endpoint.worker_chat_endpoint)
             self.assertNotIn('PEACH_CHAT_WORKER_ENDPOINT', os.environ)
         self.assertEqual(store.get('run', 'probe')['worker_outcome'], 'completed')
         self.assertEqual(len(observed), 1)

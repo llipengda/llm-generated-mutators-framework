@@ -80,8 +80,11 @@ project knowledge, retrieve uploaded RFCs, and inspect task evidence. Model
 judgment is still needed for language interpretation; operation validity is
 always checked deterministically by the service.
 
-`chat-backend/knowledge.md` is the conversation agent's maintained product
-knowledge: specification formats, multiple `.raw` packet uploads, upload limits,
+Both projects use the same chat backend and model configuration modules from
+the Core submodule. The API and the worker explicitly select the Web policy
+at startup. CLI entry points select the CLI policy for their own process.
+A selected profile always takes precedence over CLI defaults. The shared
+`chat-backend/knowledge.md` covers specification formats, multiple `.raw` packet uploads, upload limits,
 generation prerequisites, validation meanings and response conventions. Its full
 contents are loaded into every turn and are also available through
 `search_project`. Changes take effect on the next turn without rebuilding the
@@ -171,8 +174,11 @@ matching on-disk run marker allows checkpoint/output recovery after the orphan
 exits. Recovery uses the archived input fingerprint and restores its output and
 checkpoint under the writer lock. Unconfirmed checkpoints are re-presented even
 when the next-step checkpoint was saved, so recovery cannot bypass approval.
-`resume` uses the saved position; `rerun`
-requires an explicit existing step. Changed inputs require a fresh run. CLI runs
+`resume` uses the saved position for stopped, interrupted and failed runs.
+If a failed run has no archived checkpoint, retry starts a new run with
+the original inputs and instructions. Stopped and interrupted runs still
+require a checkpoint to resume. `rerun` requires an explicit existing step.
+Changed inputs require a fresh run. CLI runs
 invalidate the Web ownership marker. An interrupted process cannot resume at an
 arbitrary instruction; incomplete steps can run again.
 

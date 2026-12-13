@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from typing import Mapping
 
+from core import model_config
 from core.state import load_pipeline_state, new_usage_bucket, save_pipeline_state
 from core.usage_tracking import ReasoningContentLogger, TokenUsageTracker
 from pipeline.base import BasePipeline
@@ -63,6 +64,7 @@ class _ReasoningResponse:
 
 
 class PipelineResumeTests(unittest.TestCase):
+    @model_config.use_policy("cli")
     def test_old_pipeline_positions_resume_at_retained_steps(self) -> None:
         from pipeline.peach import PeachPipeline
 
