@@ -186,7 +186,7 @@ class EmbeddingProfileTests(unittest.TestCase):
         with patch.dict(os.environ, {'OPENAI_BASE_URL': 'http://default.example/v1',
                                     'OPENAI_API_KEY': 'default-embedding-secret'}, clear=True):
             selected = EmbeddingEndpoint.from_environment()
-        self.assertEqual(selected.model, 'text-embedding-ada-002')
+        self.assertEqual(selected.model, 'text-embedding-3-large')
         self.assertEqual(selected.url, 'http://default.example/v1')
         self.assertEqual(selected.api_key.get_secret_value(), 'default-embedding-secret')
 
