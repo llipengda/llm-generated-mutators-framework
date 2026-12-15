@@ -18,6 +18,7 @@ dependencies = [
     "langgraph==1.0.7",
     "langgraph-prebuilt==1.0.7",
     "peach-dsl",
+    "pydantic>=2.14,<3",
     "pypdf==6.8.0",
     "pyright==1.1.411",
     "python-dotenv==1.2.1",
@@ -37,14 +38,15 @@ chat-backend = { path = "chat-backend", editable = true }
 
 [tool.pyright]
 include = ["main.py", "chat-backend", "core", "peach_dsl", "pipeline"]
-exclude = ["**/tests", "**/__pycache__"]
+exclude = ["**/tests", "**/__pycache__", "**/.venv"]
 # Mirror setuptools' chat_backend -> chat-backend mapping for static imports.
 extraPaths = [".pyright"]
 venvPath = "."
 venv = ".venv"
 pythonVersion = "3.13"
 typeCheckingMode = "strict"
-ignore = ["**/python_fixup.py"]
+# Also suppress diagnostics when a test module is imported by a checked file.
+ignore = ["**/python_fixup.py", "**/tests/**"]
 
 [dependency-groups]
 dev = []
