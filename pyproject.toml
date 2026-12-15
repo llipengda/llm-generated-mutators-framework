@@ -36,6 +36,10 @@ peach-dsl = { path = "peach_dsl", editable = true }
 chat-backend = { path = "chat-backend", editable = true }
 
 [tool.pyright]
+include = ["main.py", "chat-backend", "core", "peach_dsl", "pipeline"]
+exclude = ["**/tests", "**/__pycache__"]
+# Mirror setuptools' chat_backend -> chat-backend mapping for static imports.
+extraPaths = [".pyright"]
 venvPath = "."
 venv = ".venv"
 pythonVersion = "3.13"
