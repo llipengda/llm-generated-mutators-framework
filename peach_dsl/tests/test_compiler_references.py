@@ -1032,7 +1032,7 @@ class CompilerReferenceTests(unittest.TestCase):
                 assert relation is not None
                 target = {
                     "array": "payload", "optional": "payload",
-                    "conditional": "payload.value", "nested_array": "payload.item",
+                    "conditional": "payload.payload_internal", "nested_array": "payload.item",
                 }[kind]
                 self.assertEqual(relation.get("of"), target)
                 self.assertEqual(eval(relation.get('expressionGet'), {'size': 3, 'count': 3}), eval(('(size + 1)') or "size", {'size': 3, 'count': 3}))
@@ -1059,13 +1059,13 @@ class CompilerReferenceTests(unittest.TestCase):
                 relation = root.find("Number[@name='count']/Relation[@type='count']")
                 self.assertIsNotNone(relation)
                 assert relation is not None
-                self.assertEqual(relation.get("of"), "values.value")
+                self.assertEqual(relation.get("of"), "values.values_internal")
 
                 fixed_root = ET.fromstring(to_peach_data_model(
                     Packet(count=fixed(3)), include_header=False
                 ))
                 tag = "Optional" if conditional else "Choice"
-                item = fixed_root.find(f"{tag}[@name='values']/Number[@name='value']")
+                item = fixed_root.find(f"{tag}[@name='values']/Number[@name='values_internal']")
                 self.assertIsNotNone(item)
                 assert item is not None
                 self.assertEqual(item.get("occurs"), "3")
@@ -1087,7 +1087,7 @@ class CompilerReferenceTests(unittest.TestCase):
                 )
                 self.assertIsNotNone(emitted_relation)
                 assert emitted_relation is not None
-                self.assertEqual(emitted_relation.get("of"), "data.values.value")
+                self.assertEqual(emitted_relation.get("of"), "data.values.values_internal")
 
     def test_nested_array_count_overrides_apply_to_both_dimensions(self) -> None:
         class Matrix(Schema):
@@ -1228,7 +1228,7 @@ class CompilerReferenceTests(unittest.TestCase):
 
         root = ET.fromstring(to_peach_data_model(Packet, include_header=False))
         data = root.find("Blob[@name='data']")
-        number = root.find("Block/Choice[@name='length']/Number[@name='value']")
+        number = root.find("Block/Choice[@name='length']/Number[@name='length_internal']")
         self.assertIsNotNone(data)
         self.assertIsNotNone(number)
         assert data is not None and number is not None
@@ -1251,7 +1251,7 @@ class CompilerReferenceTests(unittest.TestCase):
 
                 root = ET.fromstring(to_peach_data_model(Packet, include_header=False))
                 data = root.find("Blob[@name='data']")
-                number = root.find("Block/Choice[@name='length']/Number[@name='value']")
+                number = root.find("Block/Choice[@name='length']/Number[@name='length_internal']")
                 self.assertIsNotNone(data)
                 self.assertIsNotNone(number)
                 assert data is not None and number is not None
@@ -1272,7 +1272,7 @@ class CompilerReferenceTests(unittest.TestCase):
 
         root = ET.fromstring(to_peach_data_model(Packet, include_header=False))
         relation = root.find(
-            "Block[@name='source']/Choice[@name='headers']/Block[@name='value']/"
+            "Block[@name='source']/Choice[@name='headers']/Block[@name='headers_internal']/"
             "Number[@name='length']/Relation[@type='size']"
         )
         self.assertIsNotNone(relation)

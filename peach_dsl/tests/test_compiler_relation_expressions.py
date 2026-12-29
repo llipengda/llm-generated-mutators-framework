@@ -108,7 +108,7 @@ class RelationExpressionTests(unittest.TestCase):
                 self.assertEqual(root.findall(".//Relation"), [])
 
     def test_bit_lengths_preserve_units_across_containers(self) -> None:
-        targets = {"plain": "payload", "optional": "payload", "conditional": "payload.value",
+        targets = {"plain": "payload", "optional": "payload", "conditional": "payload.payload_internal",
                    "array": "payload", "union": "payload.a"}
         for factory in (Blob, String):
             for units in ("bits", "bytes"):

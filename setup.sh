@@ -41,6 +41,7 @@ trap 'if [ -n "${STAGING:-}" ]; then echo "Incomplete setup files preserved in: 
 PROJECTS=(
   pro/Peach/Peach.csproj
   pro/PitTool/PitTool.csproj
+  llm/Validations/Common/Peach.LLM.Validations.Common.csproj
   llm/Validations/DataModel/Peach.LLM.Validations.DataModel.csproj
   llm/Validations/Mutator/Peach.LLM.Validations.Mutator.csproj
 )

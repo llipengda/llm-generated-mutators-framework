@@ -923,7 +923,7 @@ class SDKTests(unittest.TestCase):
         assert scalar is not None and schema is not None
         assert union is not None and array is not None
 
-        self.assertEqual([child.attrib["name"] for child in scalar], ["value", "empty"])
+        self.assertEqual([child.attrib["name"] for child in scalar], ["scalar_internal", "empty"])
         self.assertEqual(
             [child.attrib["name"] for child in schema],
             ["schema_internal", "empty"],
@@ -932,7 +932,7 @@ class SDKTests(unittest.TestCase):
             [child.attrib["name"] for child in union],
             ["first", "empty", "optional_empty"],
         )
-        self.assertEqual([child.attrib["name"] for child in array], ["value", "empty"])
+        self.assertEqual([child.attrib["name"] for child in array], ["array_internal", "empty"])
         self.assertIsNone(scalar.get("minOccurs"))
         self.assertEqual(array[0].get("minOccurs"), "1")
         self.assertEqual(array[0].get("maxOccurs"), "2")

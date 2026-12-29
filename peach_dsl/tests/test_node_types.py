@@ -27,7 +27,7 @@ class NodeTypeTests(unittest.TestCase):
         self.assertEqual(types["Renamed.immutable"], NodeType.FIXED)
         self.assertEqual(types["Renamed.token"], NodeType.FIXED)
         self.assertEqual(types["Renamed.tail"], NodeType.MUTABLE | NodeType.OPTIONAL)
-        self.assertEqual(types["Renamed.tail.value"], NodeType.FIXED)
+        self.assertEqual(types["Renamed.tail.tail_internal"], NodeType.FIXED)
         for kind, _ in rows:
             self.assertNotEqual(bool(kind & NodeType.FIXED), bool(kind & NodeType.MUTABLE))
 
@@ -40,8 +40,8 @@ class NodeTypeTests(unittest.TestCase):
         rows = get_node_types(Packet, include_header=False)
         types = {path: kind for kind, path in rows}
         self.assertEqual(types["Packet.payload"], NodeType.MUTABLE | NodeType.OPTIONAL)
-        self.assertEqual(types["Packet.payload.value"], NodeType.FIXED | NodeType.REPEATABLE | NodeType.OPTIONAL)
-        self.assertEqual(types["Packet.payload.value[]"], NodeType.FIXED)
+        self.assertEqual(types["Packet.payload.payload_internal"], NodeType.FIXED | NodeType.REPEATABLE | NodeType.OPTIONAL)
+        self.assertEqual(types["Packet.payload.payload_internal[]"], NodeType.FIXED)
         self.assertEqual(types["Packet.payload.empty"], NodeType.MUTABLE)
         self.assertEqual(types["Packet.matrix"], NodeType.MUTABLE | NodeType.REPEATABLE)
         self.assertEqual(types["Packet.matrix[]"], NodeType.MUTABLE)
@@ -98,9 +98,9 @@ class NodeTypeTests(unittest.TestCase):
         self.assertEqual(types[prefix + ".first"], NodeType.MUTABLE | NodeType.REPEATABLE)
         self.assertEqual(types[prefix + ".second"], NodeType.MUTABLE)
         self.assertEqual(types[prefix + ".overridden.tag"], NodeType.MUTABLE)
-        self.assertEqual(types[prefix + ".second.tail.value"], NodeType.MUTABLE)
+        self.assertEqual(types[prefix + ".second.tail.tail_internal"], NodeType.MUTABLE)
         self.assertEqual(types[prefix + ".second.tail.empty"], NodeType.MUTABLE)
-        self.assertEqual(types[prefix + ".first[].tail.value"], NodeType.MUTABLE)
+        self.assertEqual(types[prefix + ".first[].tail.tail_internal"], NodeType.MUTABLE)
         self.assertEqual(types[prefix + ".first[].tail"], NodeType.MUTABLE | NodeType.OPTIONAL)
         self.assertTrue(all(path.startswith("Packets") for _, path in rows))
         self.assertIn("Packets.packet_union.second.second.tag", types)
@@ -123,7 +123,7 @@ class NodeTypeTests(unittest.TestCase):
                 self.assertEqual(types[prefix], NodeType.MUTABLE)
                 self.assertEqual(types[prefix + ".fixed_value"], NodeType.FIXED)
                 self.assertEqual(types[prefix + ".optional_value"], NodeType.MUTABLE | NodeType.OPTIONAL)
-                self.assertEqual(types[prefix + ".optional_value.value"], NodeType.MUTABLE)
+                self.assertEqual(types[prefix + ".optional_value.optional_value_internal"], NodeType.MUTABLE)
                 self.assertEqual(types[prefix + ".optional_value.empty"], NodeType.MUTABLE)
                 self.assertEqual(types[prefix + ".repeated_value"], NodeType.MUTABLE | NodeType.REPEATABLE)
                 self.assertEqual(types[prefix + ".repeated_value[]"], NodeType.MUTABLE)
@@ -168,13 +168,13 @@ class NodeTypeTests(unittest.TestCase):
         paths = {path for _, path in get_node_types(Packet, name="Root")}
         self.assertEqual(result.fields["scalar"].path, "Root.scalar")
         self.assertEqual(result.fields["scalar"].element.path, "Root.scalar[]")
-        self.assertEqual(result.fields["optional"].element.path, "Root.optional.value")
-        self.assertEqual(result.fields["optional"].element.element.path, "Root.optional.value[]")
+        self.assertEqual(result.fields["optional"].element.path, "Root.optional.optional_internal")
+        self.assertEqual(result.fields["optional"].element.element.path, "Root.optional.optional_internal[]")
         self.assertEqual(result.fields["matrix"].element.path, "Root.matrix[].item")
         self.assertEqual(result.fields["matrix"].element.element.path, "Root.matrix[].item[]")
         self.assertEqual(paths, {
             "Root", "Root.scalar", "Root.scalar[]", "Root.optional",
-            "Root.optional.value", "Root.optional.value[]", "Root.optional.empty",
+            "Root.optional.optional_internal", "Root.optional.optional_internal[]", "Root.optional.empty",
             "Root.matrix", "Root.matrix[]", "Root.matrix[].item", "Root.matrix[].item[]",
         })
 

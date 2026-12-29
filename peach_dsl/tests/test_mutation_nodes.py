@@ -186,8 +186,8 @@ class MutationNodeTests(unittest.TestCase):
                 self.assertIsNotNone(node.condition)
                 assert node.condition is not None
                 self.assertEqual(node.condition.operation, "!=")
-                self.assertEqual(nodes[prefix + ".payload.value"].runtime_type, "Blob")
-                self.assertEqual(nodes[prefix + ".payload.value"].node_type, NodeType.MUTABLE)
+                self.assertEqual(nodes[prefix + ".payload.payload_internal"].runtime_type, "Blob")
+                self.assertEqual(nodes[prefix + ".payload.payload_internal"].node_type, NodeType.MUTABLE)
                 member = next(member for member in evaluated.walk() if member.path == node.path)
                 self.assertEqual(node.dsl_path, member._dsl_path)
 
@@ -199,7 +199,7 @@ class MutationNodeTests(unittest.TestCase):
         nodes = self.nodes(Packet)
         self.assertEqual(set(nodes), {
             "Root.matrix", "Root.matrix[].item", "Root.matrix[].item[]",
-            "Root.optional", "Root.optional.value", "Root.optional.value[]",
+            "Root.optional", "Root.optional.optional_internal", "Root.optional.optional_internal[]",
         })
         self.assertEqual(nodes["Root.matrix[].item"].runtime_type, "Array")
         self.assertEqual(nodes["Root.matrix[].item"].node_type, NodeType.MUTABLE | NodeType.REPEATABLE)
